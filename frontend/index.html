@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#070812" />
+  <title>KOHLI OTP PANEL</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+  <div class="bg-orb orb-3"></div>
+
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header id="top-bar" class="top-bar glass hidden">
+      <div class="top-left">
+        <button id="btn-back" class="icon-btn hidden" type="button" aria-label="Back">←</button>
+        <button id="btn-menu" class="icon-btn" type="button" aria-label="Menu">☰</button>
+        <div class="brand">
+          <span class="brand-badge">K</span>
+          <div>
+            <div class="brand-title">KOHLI OTP</div>
+            <div class="brand-sub" id="top-subtitle">Dashboard</div>
+          </div>
+        </div>
+      </div>
+      <div class="top-right">
+        <button id="btn-top-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh">↻</button>
+        <button id="btn-top-notif" class="icon-btn notif-btn" type="button" title="Notifications" aria-label="Notifications">
+          🔔
+          <span id="notif-badge" class="badge hidden">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Navigation Drawer -->
+    <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+    <aside id="nav-drawer" class="nav-drawer glass hidden" aria-label="Navigation menu">
+      <div class="drawer-header">
+        <div class="brand">
+          <span class="brand-badge">K</span>
+          <div>
+            <div class="brand-title">KOHLI OTP</div>
+            <div class="brand-sub">Control Panel</div>
+          </div>
+        </div>
+        <button id="btn-close-drawer" class="icon-btn" type="button" aria-label="Close menu">✕</button>
+      </div>
+      <nav class="drawer-nav">
+        <button class="nav-item" data-screen="dashboard" type="button">🏠 Dashboard</button>
+        <button class="nav-item" data-screen="stats" type="button">📊 Statistics</button>
+        <button class="nav-item" data-screen="devices" type="button">📱 Devices</button>
+        <button class="nav-item" data-screen="notifications" type="button">🔔 Notifications</button>
+        <button class="nav-item" data-screen="activity" type="button">📜 Activity History</button>
+        <button class="nav-item" data-screen="profile" type="button">👤 Profile</button>
+        <button class="nav-item" data-screen="settings" type="button">⚙️ Settings</button>
+        <button class="nav-item nav-danger" data-screen="logout" type="button">🚪 Logout</button>
+      </nav>
+    </aside>
+
+    <!-- Main Content -->
+    <main id="main-content" class="main-content">
+      <!-- 1. LOGIN / AUTH -->
+      <section id="screen-login" class="screen">
+        <div class="login-wrap">
+          <div class="glass card login-card">
+            <div class="logo-ring">
+              <span>K</span>
+            </div>
+            <h1>KOHLI OTP PANEL</h1>
+            <p class="muted">Authenticated Telegram Mini App for consent-enrolled device management and live panel analytics.</p>
+            <div id="auth-status-box" class="status-box">
+              <div class="spinner"></div>
+              <span id="auth-status-text">Checking Telegram session...</span>
+            </div>
+            <div id="auth-channels-box" class="channels-box hidden"></div>
+            <div class="btn-stack">
+              <button id="btn-auth-telegram" class="btn btn-primary" type="button">Authenticate with Telegram</button>
+              <button id="btn-auth-health" class="btn btn-ghost" type="button">Check Backend Health</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. DASHBOARD -->
+      <section id="screen-dashboard" class="screen hidden">
+        <div class="hero-card glass">
+          <div class="hero-top">
+            <div>
+              <div class="pill" id="dash-role-pill">MEMBER</div>
+              <h2 id="dash-greeting">Welcome</h2>
+              <p class="muted" id="dash-access-line">Loading access status...</p>
+            </div>
+            <button id="btn-dash-refresh" class="btn btn-accent btn-sm" type="button">↻ Refresh</button>
+          </div>
+          <div class="hero-meta">
+            <span>Panels: <strong id="dash-panels-count">0</strong></span>
+            <span>Updated: <strong id="dash-updated-at">—</strong></span>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="glass stat-card">
+            <span class="stat-label">Consented Devices</span>
+            <span class="stat-val" id="dash-consented-total">0</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Consented Online</span>
+            <span class="stat-val text-green" id="dash-consented-online">0</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Pool Online</span>
+            <span class="stat-val text-blue" id="dash-pool-online">0</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Pool Offline</span>
+            <span class="stat-val text-pink" id="dash-pool-offline">0</span>
+          </div>
+        </div>
+
+        <div class="glass card">
+          <div class="card-head">
+            <h3>Quick Actions</h3>
+          </div>
+          <div class="quick-grid">
+            <button class="btn btn-primary" data-nav="devices" type="button">📱 Manage Devices</button>
+            <button class="btn btn-ghost" data-nav="stats" type="button">📊 View Statistics</button>
+            <button class="btn btn-ghost" data-nav="profile" type="button">🔗 Referral & Profile</button>
+            <button class="btn btn-ghost" data-nav="activity" type="button">📜 Activity History</button>
+          </div>
+        </div>
+
+        <div class="glass card">
+          <div class="card-head">
+            <h3>Recent Activity</h3>
+            <button class="link-btn" data-nav="activity" type="button">See all →</button>
+          </div>
+          <div id="dash-activity-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- 3. STATISTICS -->
+      <section id="screen-stats" class="screen hidden">
+        <div class="card-head section-head">
+          <h2>System & User Statistics</h2>
+          <button id="btn-stats-refresh" class="btn btn-ghost btn-sm" type="button">↻ Refresh</button>
+        </div>
+        <div class="stats-grid">
+          <div class="glass stat-card">
+            <span class="stat-label">Your Referrals</span>
+            <span class="stat-val" id="stat-referrals">0</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Remaining Access</span>
+            <span class="stat-val text-blue" id="stat-remaining">—</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Recent Actions</span>
+            <span class="stat-val" id="stat-actions">0</span>
+          </div>
+          <div class="glass stat-card">
+            <span class="stat-label">Active Channels</span>
+            <span class="stat-val" id="stat-channels">0</span>
+          </div>
+        </div>
+
+        <div id="admin-stats-card" class="glass card hidden">
+          <div class="card-head">
+            <h3>Admin Overview</h3>
+          </div>
+          <div class="kv-grid">
+            <div><span class="muted">Registered Users</span><strong id="stat-total-users">0</strong></div>
+            <div><span class="muted">Active Mini App Sessions</span><strong id="stat-active-sessions">0</strong></div>
+            <div><span class="muted">Connected Panels</span><strong id="stat-panels">0</strong></div>
+          </div>
+        </div>
+
+        <div class="glass card">
+          <div class="card-head">
+            <h3>Panel Breakdown</h3>
+          </div>
+          <div id="stats-panel-breakdown" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- 4. DEVICE MANAGEMENT -->
+      <section id="screen-devices" class="screen hidden">
+        <div class="card-head section-head">
+          <h2>Consented Devices</h2>
+          <div class="btn-row">
+            <button id="btn-open-enroll" class="btn btn-accent btn-sm" type="button">+ Enroll</button>
+            <button id="btn-devices-refresh" class="btn btn-ghost btn-sm" type="button">↻</button>
+          </div>
+        </div>
+
+        <div class="glass card filter-card">
+          <input id="device-search" class="input" type="search" placeholder="Search name, ID, phone, panel..." />
+          <div class="filter-row">
+            <div class="chip-group" id="device-status-chips">
+              <button class="chip active" data-status="all" type="button">All</button>
+              <button class="chip" data-status="online" type="button">Online</button>
+              <button class="chip" data-status="offline" type="button">Offline</button>
+            </div>
+            <select id="device-panel-filter" class="select">
+              <option value="all">All Panels</option>
+            </select>
+            <select id="device-sort" class="select">
+              <option value="status:desc">Sort: Online First</option>
+              <option value="name:asc">Sort: Name (A-Z)</option>
+              <option value="battery:desc">Sort: Battery High</option>
+              <option value="last_seen:desc">Sort: Recently Seen</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="device-list" class="device-grid"></div>
+      </section>
+
+      <!-- Enroll Consent Modal -->
+      <div id="enroll-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-card glass">
+          <div class="card-head">
+            <h3>Enroll Consent-Based Device</h3>
+            <button id="btn-close-enroll" class="icon-btn" type="button">✕</button>
+          </div>
+          <p class="muted small">Only enroll devices whose owner has granted explicit monitoring/status consent.</p>
+          <div id="candidate-picker-wrap" class="hidden">
+            <label class="label" for="candidate-select">Load from Firebase Cache (Admin)</label>
+            <select id="candidate-select" class="select"></select>
+          </div>
+          <form id="enroll-form" class="form-stack">
+            <div>
+              <label class="label" for="enroll-device-id">Device ID</label>
+              <input id="enroll-device-id" class="input" required placeholder="e.g. dev-001" />
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="label" for="enroll-panel-tag">Panel Tag</label>
+                <input id="enroll-panel-tag" class="input" value="FB1" placeholder="FB1" />
+              </div>
+              <div>
+                <label class="label" for="enroll-name">Device Name</label>
+                <input id="enroll-name" class="input" required placeholder="Pixel 7" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="label" for="enroll-phone">Phone (optional)</label>
+                <input id="enroll-phone" class="input" placeholder="10-digit number" />
+              </div>
+              <div>
+                <label class="label" for="enroll-scope">Consent Scope</label>
+                <select id="enroll-scope" class="select">
+                  <option value="owner_only">Owner Only</option>
+                  <option value="shared_pool">Shared Pool (Admin)</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="label" for="enroll-note">Consent Note</label>
+              <input id="enroll-note" class="input" placeholder="Explicit owner consent recorded" />
+            </div>
+            <label class="check-row">
+              <input id="enroll-consent-check" type="checkbox" required />
+              <span>I confirm explicit owner consent has been granted for this device.</span>
+            </label>
+            <button class="btn btn-primary" type="submit">Enroll Device</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 5. DEVICE DETAILS -->
+      <section id="screen-device-detail" class="screen hidden">
+        <div class="card-head section-head">
+          <button id="btn-detail-back" class="btn btn-ghost btn-sm" type="button">← Back to Devices</button>
+          <button id="btn-detail-refresh" class="btn btn-ghost btn-sm" type="button">↻ Refresh</button>
+        </div>
+        <div id="device-detail-card" class="glass card"></div>
+        <div class="glass card">
+          <div class="card-head">
+            <h3>Device Consent Events</h3>
+          </div>
+          <div id="device-events-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- 6. USER PROFILE -->
+      <section id="screen-profile" class="screen hidden">
+        <div class="glass card profile-hero">
+          <div id="profile-avatar" class="avatar-lg">K</div>
+          <h2 id="profile-name">User</h2>
+          <p class="muted" id="profile-username">@user</p>
+          <div class="pill" id="profile-role">USER</div>
+        </div>
+        <div class="glass card">
+          <h3>Account & Access</h3>
+          <div class="kv-list">
+            <div><span class="muted">Telegram ID</span><strong class="mono" id="profile-id">—</strong></div>
+            <div><span class="muted">Access Status</span><strong id="profile-access">—</strong></div>
+            <div><span class="muted">Total Referrals</span><strong id="profile-referrals">0</strong></div>
+          </div>
+        </div>
+        <div class="glass card">
+          <h3>Your Referral Link</h3>
+          <div class="copy-row">
+            <input id="profile-ref-link" class="input mono" readonly />
+            <button id="btn-copy-ref" class="btn btn-accent btn-sm" type="button">Copy</button>
+          </div>
+        </div>
+        <div class="glass card">
+          <h3>Required Channels</h3>
+          <div id="profile-channels-list" class="list-stack"></div>
+        </div>
+      </section>
+
+      <!-- 7. NOTIFICATIONS -->
+      <section id="screen-notifications" class="screen hidden">
+        <div class="card-head section-head">
+          <h2>Notifications</h2>
+          <button id="btn-mark-all-read" class="btn btn-ghost btn-sm" type="button">Mark all read</button>
+        </div>
+        <div id="notifications-list" class="list-stack"></div>
+      </section>
+
+      <!-- 8. ACTIVITY HISTORY -->
+      <section id="screen-activity" class="screen hidden">
+        <div class="card-head section-head">
+          <h2>Activity History</h2>
+          <button id="btn-activity-refresh" class="btn btn-ghost btn-sm" type="button">↻</button>
+        </div>
+        <div class="glass card filter-card">
+          <div class="filter-row">
+            <select id="activity-source" class="select">
+              <option value="all">Source: All</option>
+              <option value="miniapp">Source: Mini App</option>
+              <option value="bot">Source: Telegram Bot</option>
+            </select>
+            <select id="activity-scope" class="select hidden">
+              <option value="mine">Scope: My Activity</option>
+              <option value="all">Scope: All Users (Admin)</option>
+            </select>
+          </div>
+        </div>
+        <div id="activity-list" class="list-stack"></div>
+      </section>
+
+      <!-- 9. SETTINGS -->
+      <section id="screen-settings" class="screen hidden">
+        <div class="card-head section-head">
+          <h2>Settings</h2>
+        </div>
+        <form id="settings-form" class="form-stack">
+          <div class="glass card form-stack">
+            <h3>Panel Preferences</h3>
+            <label class="toggle-row">
+              <span>Enable Panel Notifications</span>
+              <input id="set-notif" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>Compact Device Cards</span>
+              <input id="set-compact" type="checkbox" />
+            </label>
+            <div>
+              <label class="label" for="set-refresh">Auto-Refresh Interval (seconds)</label>
+              <input id="set-refresh" class="input" type="number" min="10" max="300" value="30" />
+            </div>
+            <div class="two-col">
+              <div>
+                <label class="label" for="set-filter">Default Device Filter</label>
+                <select id="set-filter" class="select">
+                  <option value="all">All</option>
+                  <option value="online">Online</option>
+                  <option value="offline">Offline</option>
+                </select>
+              </div>
+              <div>
+                <label class="label" for="set-sort">Default Sort</label>
+                <select id="set-sort" class="select">
+                  <option value="status">Online First</option>
+                  <option value="name">Name</option>
+                  <option value="battery">Battery</option>
+                  <option value="last_seen">Recently Seen</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="admin-settings-card" class="glass card form-stack hidden">
+            <h3>Admin Bot Controls</h3>
+            <label class="toggle-row">
+              <span>Maintenance Mode</span>
+              <input id="set-maintenance" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>Captcha Verification</span>
+              <input id="set-captcha" type="checkbox" />
+            </label>
+          </div>
+
+          <button id="btn-save-settings" class="btn btn-primary" type="submit">Save Changes</button>
+        </form>
+
+        <div id="admin-gift-card" class="glass card form-stack hidden">
+          <h3>Admin: Gift Access</h3>
+          <form id="gift-form" class="form-stack">
+            <div class="two-col">
+              <input id="gift-target" class="input" placeholder="User ID or 'all'" required />
+              <input id="gift-hours" class="input" type="number" step="0.5" min="0.5" max="8760" placeholder="Hours (e.g. 5)" required />
+            </div>
+            <button class="btn btn-accent" type="submit">Send Access Gift</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- 10. LOGOUT -->
+      <section id="screen-logout" class="screen hidden">
+        <div class="login-wrap">
+          <div class="glass card login-card">
+            <h2>Logout Session</h2>
+            <p class="muted">Revoke your current KOHLI OTP PANEL authentication token on the backend server.</p>
+            <div class="btn-stack">
+              <button id="btn-confirm-logout" class="btn btn-danger" type="button">Confirm Logout</button>
+              <button id="btn-cancel-logout" class="btn btn-ghost" type="button">Return to Dashboard</button>
+              <button id="btn-close-webapp" class="btn btn-ghost hidden" type="button">Close Mini App</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav id="bottom-nav" class="bottom-nav glass hidden" aria-label="Primary navigation">
+      <button class="bnav-item active" data-screen="dashboard" type="button"><span>🏠</span><small>Home</small></button>
+      <button class="bnav-item" data-screen="stats" type="button"><span>📊</span><small>Stats</small></button>
+      <button class="bnav-item" data-screen="devices" type="button"><span>📱</span><small>Devices</small></button>
+      <button class="bnav-item" data-screen="profile" type="button"><span>👤</span><small>Profile</small></button>
+      <button class="bnav-item" data-screen="settings" type="button"><span>⚙️</span><small>Settings</small></button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,402 @@
+"""Automated test suite for Kohli OTP Bot + Mini App integration."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from urllib.parse import urlencode
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from aiohttp.test_utils import AioHTTPTestCase
+from backend.auth import InitDataError, validate_telegram_init_data
+from backend.server import create_app
+from config.settings import Settings
+from database.db import KohliDatabase, atomic_write_json
+
+TEST_BOT_TOKEN = "123456789:TEST_TOKEN_FOR_UNIT_TESTS_ONLY"
+
+
+def build_signed_init_data(user_obj: dict, bot_token: str = TEST_BOT_TOKEN, auth_date: int | None = None) -> str:
+    ts = int(auth_date if auth_date is not None else time.time())
+    fields = {
+        "auth_date": str(ts),
+        "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
+        "user": json.dumps(user_obj, separators=(",", ":")),
+    }
+    data_check_string = "\n".join(f"{k}={fields[k]}" for k in sorted(fields.keys()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    sig = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    fields["hash"] = sig
+    return urlencode(fields)
+
+
+class TestInitDataValidation(unittest.TestCase):
+    def test_valid_init_data(self):
+        raw = build_signed_init_data({"id": 1001, "first_name": "Kohli", "username": "kohli"})
+        parsed = validate_telegram_init_data(raw, TEST_BOT_TOKEN)
+        self.assertEqual(parsed["user"]["id"], 1001)
+        self.assertEqual(parsed["user"]["username"], "kohli")
+
+    def test_tampered_hash_rejected(self):
+        raw = build_signed_init_data({"id": 1001, "first_name": "Kohli"}) + "tamper"
+        with self.assertRaises(InitDataError):
+            validate_telegram_init_data(raw, TEST_BOT_TOKEN)
+
+    def test_expired_auth_date_rejected(self):
+        old_ts = int(time.time()) - 3600
+        raw = build_signed_init_data({"id": 1001, "first_name": "Kohli"}, auth_date=old_ts)
+        with self.assertRaises(InitDataError):
+            validate_telegram_init_data(raw, TEST_BOT_TOKEN, max_age_seconds=300)
+
+
+class TestBotModuleIntegration(unittest.TestCase):
+    def test_bot_source_parses_and_uses_env_token(self):
+        bot_path = PROJECT_ROOT / "hellootp(1).py"
+        src = bot_path.read_text(encoding="utf-8")
+        ast.parse(src)
+        self.assertIn("open_panel_button", src)
+        self.assertIn("WebAppInfo", src)
+        self.assertIn("SETTINGS.bot_token", src)
+        self.assertNotIn("9266271785:AAHgSb9F7AV-WtRQdTs-01FutY0Kc0O9Rmk", src)
+
+    def test_bot_import_open_panel_button_and_db_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = {
+                "DATA_DIR": os.environ.get("DATA_DIR"),
+                "DB_PATH": os.environ.get("DB_PATH"),
+                "BOT_TOKEN": os.environ.get("BOT_TOKEN"),
+                "WEBAPP_URL": os.environ.get("WEBAPP_URL"),
+            }
+            try:
+                os.environ["DATA_DIR"] = tmp
+                os.environ["DB_PATH"] = str(Path(tmp) / "bot_test.db")
+                os.environ["BOT_TOKEN"] = TEST_BOT_TOKEN
+                os.environ["WEBAPP_URL"] = "https://kohli-panel.trycloudflare.com"
+
+                spec = importlib.util.spec_from_file_location(
+                    "kohli_bot_module",
+                    str(PROJECT_ROOT / "hellootp(1).py"),
+                )
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+
+                btn = mod.open_panel_button()
+                self.assertIsNotNone(btn.web_app)
+                self.assertEqual(btn.web_app.url, "https://kohli-panel.trycloudflare.com")
+
+                kb = mod.connect_inline_kb()
+                self.assertEqual(len(kb.inline_keyboard), 2)
+                self.assertIsNotNone(kb.inline_keyboard[0][0].web_app)
+
+                admin_kb = mod.admin_panel_kb()
+                self.assertIsNotNone(admin_kb.inline_keyboard[0][0].web_app)
+
+                mod.grant_access(5555, 3600)
+                synced_user = mod.shared_db.get_user(5555)
+                self.assertIsNotNone(synced_user)
+                self.assertTrue(synced_user["has_access"])
+
+                # Verify Mini App -> Bot bidirectional sync
+                mod.shared_db.set_bot_state("maintenance_mode", {"enabled": True})
+                mod.shared_db.grant_user_access(7777, 1800)
+                mod._sync_runtime_flags_from_db()
+                self.assertTrue(mod.maintenance_mode)
+                self.assertGreater(mod.get_remaining_seconds(7777), 0)
+                mod.shared_db.close()
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+
+class TestProductionReadiness(unittest.TestCase):
+    def test_backup_exists_and_frontend_has_no_secrets(self):
+        self.assertTrue((PROJECT_ROOT / "hellootp(1).py.bak").is_file())
+        frontend_dir = PROJECT_ROOT / "frontend"
+        for fpath in frontend_dir.iterdir():
+            if not fpath.is_file():
+                continue
+            content = fpath.read_text(encoding="utf-8")
+            self.assertNotIn("BOT_TOKEN", content)
+            self.assertNotIn("9266271785", content)
+            self.assertNotIn("AAHgSb9", content)
+            self.assertNotIn("firebaseio.com", content)
+
+    def test_database_persistence_across_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_file = root / "persist.db"
+            db1 = KohliDatabase(db_file, data_dir=root, admin_ids=[1])
+            db1.upsert_user(42, username="tester", first_name="Tester")
+            db1.grant_user_access(42, 3600)
+            db1.enroll_device(
+                device_key="FB1|dev42",
+                panel_tag="FB1",
+                device_id="dev42",
+                name="Persisted Phone",
+                consent_granted=True,
+                owner_user_id=42,
+            )
+            db1.update_user_settings(42, {"auto_refresh_sec": 60, "compact_cards": True})
+            db1.create_notification(user_id=42, title="Saved", message="Persists")
+            db1.log_activity(user_id=42, action="persist_check", target="db")
+            sess = db1.create_session(42, ttl_seconds=3600)
+            db1.close()
+
+            # Reopen fresh DB instance simulating process restart
+            db2 = KohliDatabase(db_file, data_dir=root, admin_ids=[1])
+            self.assertTrue(db2.get_user(42)["has_access"])
+            self.assertIsNotNone(db2.validate_session(sess["token"]))
+            self.assertEqual(
+                db2.get_consented_device("FB1|dev42", viewer_user_id=42, is_admin=False)["name"],
+                "Persisted Phone",
+            )
+            self.assertEqual(db2.get_user_settings(42)["auto_refresh_sec"], 60)
+            self.assertEqual(len(db2.list_notifications(42)), 1)
+            self.assertEqual(len(db2.list_activity(user_id=42)), 1)
+            db2.close()
+
+    def test_env_loading_and_placeholder_guard(self):
+        from config.settings import get_settings
+
+        old_token = os.environ.get("BOT_TOKEN")
+        old_web = os.environ.get("WEBAPP_URL")
+        try:
+            os.environ["BOT_TOKEN"] = "replace_with_your_telegram_bot_token"
+            os.environ["WEBAPP_URL"] = "http://not-https.local"
+            cfg = get_settings()
+            self.assertEqual(cfg.bot_token, "")
+            self.assertFalse(cfg.is_https_webapp)
+
+            os.environ["WEBAPP_URL"] = "https://kohli.trycloudflare.com/"
+            cfg2 = get_settings()
+            self.assertTrue(cfg2.is_https_webapp)
+            self.assertEqual(cfg2.webapp_url, "https://kohli.trycloudflare.com")
+        finally:
+            if old_token is None:
+                os.environ.pop("BOT_TOKEN", None)
+            else:
+                os.environ["BOT_TOKEN"] = old_token
+            if old_web is None:
+                os.environ.pop("WEBAPP_URL", None)
+            else:
+                os.environ["WEBAPP_URL"] = old_web
+
+
+class TestMiniAppAPI(AioHTTPTestCase):
+    async def get_application(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        root = Path(self.tmpdir.name)
+        atomic_write_json(root / "bot_users.json", [8912420883, 2002])
+        atomic_write_json(
+            root / "referrals.json",
+            {
+                "2002": {
+                    "access_expires_at": time.time() + 7200,
+                    "referrals": [3003],
+                    "referred_by": None,
+                    "referral_count": 1,
+                }
+            },
+        )
+        atomic_write_json(root / "force_join_channels.json", [])
+        atomic_write_json(root / "maintenance_mode.json", {"enabled": False})
+        atomic_write_json(root / "captcha_state.json", {"enabled": True})
+        atomic_write_json(root / "global_firebases.json", [{"url": "https://demo.firebaseio.com", "tag": "FB1"}])
+        atomic_write_json(
+            root / "global_devices_cache.json",
+            {
+                "devices": {
+                    "FB1|raw_unconsented": {
+                        "name": "HiddenUnconsented",
+                        "phone": "9876543210",
+                        "online": True,
+                        "fb_tag": "FB1",
+                        "real_cid": "raw_unconsented",
+                        "raw": {"battery": 88, "network": "Jio"},
+                    }
+                },
+                "online_count": 1,
+                "raw_online_count": 1,
+                "offline_count": 0,
+                "per_fb": {"FB1": {"online": 1, "offline": 0}},
+                "updated_at": "2026-12-06 10:00:00",
+            },
+        )
+
+        self.settings = Settings(
+            bot_token=TEST_BOT_TOKEN,
+            admin_ids=[8912420883],
+            webapp_url="https://example.trycloudflare.com",
+            miniapp_host="127.0.0.1",
+            miniapp_port=8080,
+            session_ttl_seconds=3600,
+            init_data_max_age_seconds=600,
+            db_path=root / "kohli_test.db",
+            data_dir=root,
+            referral_hours=3,
+            allowed_origins=[],
+            welcome_image_url="",
+        )
+        self.db = KohliDatabase(self.settings.db_path, data_dir=root, admin_ids=self.settings.admin_ids)
+        return create_app(settings=self.settings, db=self.db, frontend_dir=PROJECT_ROOT / "frontend")
+
+    async def tearDownAsync(self):
+        await super().tearDownAsync()
+        self.db.close()
+        self.tmpdir.cleanup()
+
+    async def _login(self, user_id: int, first_name: str = "User") -> str:
+        init_data = build_signed_init_data({"id": user_id, "first_name": first_name, "username": f"u{user_id}"})
+        resp = await self.client.post("/api/auth/telegram", json={"initData": init_data})
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertTrue(body["ok"])
+        return body["token"]
+
+    async def test_full_end_to_end_flows(self):
+        # 1. Health & static frontend
+        health = await self.client.get("/api/health")
+        self.assertEqual(health.status, 200)
+        index = await self.client.get("/")
+        self.assertEqual(index.status, 200)
+
+        # 2. Regular user login, dashboard & statistics
+        user_token = await self._login(2002, "Regular")
+        auth_hdr = {"Authorization": f"Bearer {user_token}"}
+        dash = await self.client.get("/api/dashboard", headers=auth_hdr)
+        self.assertEqual(dash.status, 200)
+        dash_data = await dash.json()
+        self.assertEqual(dash_data["user"]["referral_count"], 1)
+        self.assertEqual(dash_data["stats"]["consented_total"], 0)  # Unconsented Firebase device hidden
+
+        stats = await self.client.get("/api/stats", headers=auth_hdr)
+        self.assertEqual(stats.status, 200)
+        stats_data = await stats.json()
+        self.assertIn("FB1", stats_data["device_stats"]["per_fb"])
+
+        # 3. Consent-required device enrollment
+        bad_enroll = await self.client.post(
+            "/api/devices/enroll",
+            headers=auth_hdr,
+            json={"device_id": "d1", "name": "TestPhone", "consent_granted": False},
+        )
+        self.assertEqual(bad_enroll.status, 422)
+
+        for dev_id, name, battery, online in [
+            ("d1", "Pixel Test", "92%", True),
+            ("d2", "Alpha Device", "45%", False),
+        ]:
+            ok_enroll = await self.client.post(
+                "/api/devices/enroll",
+                headers=auth_hdr,
+                json={
+                    "device_id": dev_id,
+                    "panel_tag": "FB1",
+                    "name": name,
+                    "battery": battery,
+                    "online": online,
+                    "consent_granted": True,
+                    "consent_note": "Owner consented",
+                },
+            )
+            self.assertEqual(ok_enroll.status, 201)
+
+        # 4. Search, filter, sort, details
+        devs = await self.client.get("/api/devices?search=Pixel&status=online", headers=auth_hdr)
+        self.assertEqual(devs.status, 200)
+        devs_data = await devs.json()
+        self.assertEqual(devs_data["total"], 1)
+
+        sorted_devs = await self.client.get("/api/devices?sort=name&order=asc", headers=auth_hdr)
+        self.assertEqual((await sorted_devs.json())["devices"][0]["name"], "Alpha Device")
+
+        detail = await self.client.get("/api/devices/FB1%7Cd1", headers=auth_hdr)
+        self.assertEqual(detail.status, 200)
+
+        # Non-admin blocked from admin endpoints
+        self.assertEqual((await self.client.get("/api/devices/candidates", headers=auth_hdr)).status, 403)
+        self.assertEqual(
+            (await self.client.post("/api/admin/gift", headers=auth_hdr, json={"target": "2002", "hours": 2})).status,
+            403,
+        )
+
+        # 5. Settings, profile, notifications, activity
+        put_set = await self.client.put(
+            "/api/settings",
+            headers=auth_hdr,
+            json={"settings": {"auto_refresh_sec": 45, "compact_cards": True}},
+        )
+        self.assertEqual(put_set.status, 200)
+        self.assertEqual((await put_set.json())["settings"]["auto_refresh_sec"], 45)
+
+        prof = await self.client.get("/api/profile", headers=auth_hdr)
+        self.assertEqual(prof.status, 200)
+
+        notifs = await self.client.get("/api/notifications", headers=auth_hdr)
+        self.assertEqual(notifs.status, 200)
+        self.assertGreaterEqual((await notifs.json())["unread_count"], 1)
+
+        mark_all = await self.client.post("/api/notifications/read", headers=auth_hdr, json={"all": True})
+        self.assertEqual((await mark_all.json())["unread_count"], 0)
+
+        act = await self.client.get("/api/activity", headers=auth_hdr)
+        self.assertEqual(act.status, 200)
+
+        # 6. Admin candidates, gift, maintenance mode enforcement
+        admin_token = await self._login(8912420883, "Admin")
+        admin_hdr = {"Authorization": f"Bearer {admin_token}"}
+        cands = await self.client.get("/api/devices/candidates", headers=admin_hdr)
+        self.assertEqual(cands.status, 200)
+        self.assertEqual(len((await cands.json())["candidates"]), 1)
+
+        gift = await self.client.post(
+            "/api/admin/gift",
+            headers=admin_hdr,
+            json={"target": "2002", "hours": 4},
+        )
+        self.assertEqual(gift.status, 200)
+
+        maint_on = await self.client.put(
+            "/api/settings",
+            headers=admin_hdr,
+            json={"admin_controls": {"maintenance_mode": True}},
+        )
+        self.assertEqual(maint_on.status, 200)
+        self.assertEqual((await self.client.get("/api/dashboard", headers=auth_hdr)).status, 403)
+        await self.client.put(
+            "/api/settings",
+            headers=admin_hdr,
+            json={"admin_controls": {"maintenance_mode": False}},
+        )
+
+        # 7. Consent revoke & logout revocation
+        revoke = await self.client.patch(
+            "/api/devices/FB1%7Cd1/consent",
+            headers=auth_hdr,
+            json={"consent_granted": False},
+        )
+        self.assertEqual(revoke.status, 200)
+        self.assertEqual((await self.client.get("/api/devices/FB1%7Cd1", headers=auth_hdr)).status, 404)
+
+        logout = await self.client.post("/api/auth/logout", headers=auth_hdr)
+        self.assertEqual(logout.status, 200)
+        self.assertEqual((await self.client.get("/api/dashboard", headers=auth_hdr)).status, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()
