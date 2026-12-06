@@ -36,7 +36,7 @@ RATE_LIMITER_KEY = web.AppKey("rate_limiter", SlidingWindowRateLimiter)
 
 
 def _format_remaining(user: Dict[str, Any]) -> str:
-    if user.get("is_admin"):
+    if user.get("is_admin") or user.get("is_unlimited") or user.get("remaining_seconds") is None:
         return "Unlimited"
     rem = int(user.get("remaining_seconds") or 0)
     if rem <= 0:
@@ -48,6 +48,15 @@ def _format_remaining(user: Dict[str, Any]) -> str:
     if hours > 0:
         return f"{hours}h"
     return f"{minutes}m"
+
+
+def _get_referral_hours(db: KohliDatabase, settings: Settings) -> float:
+    raw = (db.get_bot_state("referral_hours", {}) or {}).get("hours", settings.referral_hours)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        val = float(settings.referral_hours)
+    return max(0.5, min(val, 720.0))
 
 
 def _json_error(status: int, code: str, message: str, extra: Optional[dict] = None) -> web.Response:
@@ -346,6 +355,7 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
 async def handle_dashboard(request: web.Request) -> web.Response:
     ctx = _require_auth(request)
     db: KohliDatabase = request.app[DB_KEY]
+    settings: Settings = request.app[SETTINGS_KEY]
     user = dict(ctx["user"])
     user["remaining_label"] = _format_remaining(user)
 
@@ -363,11 +373,13 @@ async def handle_dashboard(request: web.Request) -> web.Response:
         limit=8,
     )
     unread_count = db.count_unread_notifications(user["user_id"])
+    runtime_status = request.app.get(RUNTIME_STATUS_KEY) or {}
 
     return web.json_response(
         {
             "ok": True,
             "user": user,
+            "referral_hours": _get_referral_hours(db, settings),
             "stats": {
                 "consented_total": len(consented),
                 "consented_online": consented_online,
@@ -375,9 +387,11 @@ async def handle_dashboard(request: web.Request) -> web.Response:
                 "pool_online": int(cache.get("raw_online_count") or cache.get("online_count") or 0),
                 "pool_offline": int(cache.get("offline_count") or 0),
                 "panels_count": len(firebases),
+                "sync_ms": int(cache.get("sync_ms") or 0),
                 "cache_updated_at": cache.get("updated_at") or "",
                 "total_users": db.count_users() if user["is_admin"] else None,
                 "active_sessions": db.count_active_sessions() if user["is_admin"] else None,
+                "bot_running": bool(runtime_status.get("bot_running", False)),
             },
             "per_fb": cache.get("per_fb") or {},
             "recent_activity": recent_activity,
@@ -733,6 +747,7 @@ async def _perform_firebase_sync(db: KohliDatabase) -> Dict[str, Any]:
         "updated_enrolled": updated_enrolled,
         "pool_online": cache.get("raw_online_count", cache.get("online_count", 0)),
         "pool_offline": cache.get("offline_count", 0),
+        "sync_ms": int(cache.get("sync_ms") or 0),
         "updated_at": cache.get("updated_at", ""),
     }
 
@@ -940,6 +955,8 @@ async def handle_admin_overview(request: web.Request) -> web.Response:
                 "maintenance_mode": bool((db.get_bot_state("maintenance_mode", {}) or {}).get("enabled", False)),
                 "captcha_enabled": bool((db.get_bot_state("captcha_enabled", {}) or {}).get("enabled", True)),
                 "only_phone_devices": bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False)),
+                "referral_hours": _get_referral_hours(db, settings),
+                "sync_ms": int((db.get_bot_state("global_device_cache", {}) or {}).get("sync_ms") or 0),
                 "online_threshold_sec": int(
                     (db.get_bot_state("online_threshold_sec", {}) or {}).get("seconds", DEFAULT_ONLINE_THRESHOLD_SEC)
                 ),
@@ -1313,6 +1330,7 @@ async def handle_admin_audit_logs(request: web.Request) -> web.Response:
 async def handle_admin_config_put(request: web.Request) -> web.Response:
     ctx = _require_admin(request)
     db: KohliDatabase = request.app[DB_KEY]
+    settings: Settings = request.app[SETTINGS_KEY]
     try:
         body = await request.json()
     except Exception:
@@ -1326,6 +1344,14 @@ async def handle_admin_config_put(request: web.Request) -> web.Response:
         db.set_bot_state("captcha_enabled", {"enabled": bool(body["captcha_enabled"])}, mirror_filename="captcha_state.json")
     if "only_phone_devices" in body:
         db.set_bot_state("only_phone_devices", {"enabled": bool(body["only_phone_devices"])})
+    if "referral_hours" in body:
+        try:
+            ref_h = float(body["referral_hours"])
+        except (TypeError, ValueError):
+            return _json_error(422, "VALIDATION_ERROR", "referral_hours must be numeric.")
+        if ref_h < 0.5 or ref_h > 720:
+            return _json_error(422, "VALIDATION_ERROR", "referral_hours must be between 0.5 and 720.")
+        db.set_bot_state("referral_hours", {"hours": round(ref_h, 2)})
     if "online_threshold_sec" in body:
         sec = max(30, min(int(body["online_threshold_sec"]), 3600))
         db.set_bot_state("online_threshold_sec", {"seconds": sec})
@@ -1334,6 +1360,7 @@ async def handle_admin_config_put(request: web.Request) -> web.Response:
         "maintenance_mode": bool((db.get_bot_state("maintenance_mode", {}) or {}).get("enabled", False)),
         "captcha_enabled": bool((db.get_bot_state("captcha_enabled", {}) or {}).get("enabled", True)),
         "only_phone_devices": bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False)),
+        "referral_hours": _get_referral_hours(db, settings),
         "online_threshold_sec": int(
             (db.get_bot_state("online_threshold_sec", {}) or {}).get("seconds", DEFAULT_ONLINE_THRESHOLD_SEC)
         ),
@@ -1359,54 +1386,62 @@ async def handle_admin_gift(request: web.Request) -> web.Response:
         return _json_error(400, "INVALID_JSON", "Invalid JSON payload.")
 
     target = str((body or {}).get("target") or "").strip()
+    is_unlimited = bool((body or {}).get("unlimited", False))
     try:
-        hours = float((body or {}).get("hours", 0))
+        hours = 0.0 if is_unlimited else float((body or {}).get("hours", 0))
     except (TypeError, ValueError):
         return _json_error(422, "VALIDATION_ERROR", "Valid numeric hours required.")
 
-    if hours <= 0 or hours > 8760:
-        return _json_error(422, "VALIDATION_ERROR", "Hours must be between 0.1 and 8760.")
+    if not is_unlimited and (hours <= 0 or hours > 8760):
+        return _json_error(422, "VALIDATION_ERROR", "Hours must be between 0.1 and 8760 (or unlimited=true).")
 
-    seconds = int(hours * 3600)
+    seconds = 0 if is_unlimited else int(hours * 3600)
+    duration_label = "Unlimited" if is_unlimited else f"+{hours:g}h"
     if target.lower() == "all":
         users = db.list_users()
         for u in users:
-            db.grant_user_access(u["user_id"], seconds)
+            db.grant_user_access(u["user_id"], seconds, unlimited=is_unlimited)
         db.create_notification(
             user_id=None,
             title="Access Time Gifted",
-            message=f"Admin gifted +{hours:g}h access to all users.",
+            message=f"Admin gifted {duration_label} access to all users.",
             category="success",
         )
         db.log_audit(
             actor_user_id=admin_uid,
             action="admin_gift_all",
             target=f"{len(users)} users",
-            details={"hours": hours},
+            details={"hours": hours, "unlimited": is_unlimited},
             source="miniapp",
         )
-        return web.json_response({"ok": True, "gifted_count": len(users), "hours": hours})
+        return web.json_response({"ok": True, "gifted_count": len(users), "hours": hours, "unlimited": is_unlimited})
 
     try:
         target_uid = int(target)
     except ValueError:
         return _json_error(422, "VALIDATION_ERROR", "Target must be 'all' or a numeric Telegram user ID.")
 
-    updated = db.grant_user_access(target_uid, seconds)
+    updated = db.grant_user_access(target_uid, seconds, unlimited=is_unlimited)
     db.create_notification(
         user_id=target_uid,
         title="Access Time Gifted",
-        message=f"You received +{hours:g}h access from Admin.",
+        message=f"You received {duration_label} access from Admin.",
         category="success",
     )
     db.log_audit(
         actor_user_id=admin_uid,
         action="admin_gift_user",
         target=str(target_uid),
-        details={"hours": hours},
+        details={"hours": hours, "unlimited": is_unlimited},
         source="miniapp",
     )
-    return web.json_response({"ok": True, "gifted_count": 1, "user_id": target_uid, "access_expires_at": updated["access_expires_at"]})
+    return web.json_response({
+        "ok": True,
+        "gifted_count": 1,
+        "user_id": target_uid,
+        "unlimited": is_unlimited,
+        "access_expires_at": updated["access_expires_at"],
+    })
 
 
 async def handle_admin_revoke_access(request: web.Request) -> web.Response:

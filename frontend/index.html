@@ -66,7 +66,7 @@
       <!-- 1. LOGIN / AUTH -->
       <section id="screen-login" class="screen">
         <div class="login-wrap">
-          <div class="surface card login-card">
+          <div class="surface card login-card bracket-frame">
             <div class="login-topbar">
               <div class="login-brand">
                 <div class="logo-ring" id="login-logo-icon"></div>
@@ -131,7 +131,25 @@
           </div>
           <div class="hero-meta">
             <span>Panels: <strong id="dash-panels-count">0</strong></span>
+            <span>Sync Latency: <strong class="mono" id="dash-sync-ms">0ms</strong></span>
+            <span>Referral Reward: <strong id="dash-ref-rate">3h</strong></span>
             <span>Last sync: <strong id="dash-updated-at">—</strong></span>
+          </div>
+          <div class="live-monitor-bar">
+            <span class="status-pill-dot">
+              <span class="dot on pulse" id="dash-live-dot"></span>
+              <span id="dash-live-label">Live Telemetry Active</span>
+            </span>
+            <div class="live-monitor-controls">
+              <label class="muted small" for="dash-poll-interval">Poll</label>
+              <select id="dash-poll-interval" class="select select-compact">
+                <option value="5">5s (Fast)</option>
+                <option value="10">10s</option>
+                <option value="30" selected>30s</option>
+                <option value="60">60s</option>
+                <option value="0">Paused</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -221,7 +239,7 @@
 
       <!-- 4. DEVICE MANAGEMENT -->
       <section id="screen-devices" class="screen hidden">
-        <div class="section-bar surface">
+        <div class="section-bar surface bracket-frame">
           <div>
             <h2>Devices</h2>
             <p class="muted small"><span id="devices-online-pill">0 online</span> &middot; Consent-verified hardware telemetry</p>
@@ -356,7 +374,7 @@
 
       <!-- 6. USER PROFILE -->
       <section id="screen-profile" class="screen hidden">
-        <div class="surface card profile-hero profile-cover">
+        <div class="surface card profile-hero profile-cover bracket-frame">
           <div class="profile-hero-inner">
             <div id="profile-avatar" class="avatar-lg">K</div>
             <h2 id="profile-name">User</h2>
@@ -473,7 +491,7 @@
 
       <!-- 10. ADMIN PANEL -->
       <section id="screen-admin" class="screen hidden">
-        <div class="section-bar surface">
+        <div class="section-bar surface bracket-frame">
           <div>
             <h2>System Administration</h2>
             <p class="muted small">Users, access grants, Firebase consent queues, channels &amp; audit logs.</p>
@@ -517,9 +535,15 @@
               <span>Show Only Devices With Phone Number</span>
               <input id="adm-only-phone" type="checkbox" />
             </label>
-            <div>
-              <label class="label" for="adm-threshold">Online Heartbeat Threshold (seconds)</label>
-              <input id="adm-threshold" class="input" type="number" min="30" max="3600" value="180" />
+            <div class="two-col">
+              <div>
+                <label class="label" for="adm-threshold">Online Heartbeat Threshold (seconds)</label>
+                <input id="adm-threshold" class="input" type="number" min="30" max="3600" value="180" />
+              </div>
+              <div>
+                <label class="label" for="adm-referral-hours">Hours Per Referral</label>
+                <input id="adm-referral-hours" class="input" type="number" step="0.5" min="0.5" max="720" value="3" />
+              </div>
             </div>
             <button class="btn btn-primary" type="submit">Save System Configuration</button>
           </form>
@@ -548,6 +572,10 @@
                 <input id="gift-target" class="input" placeholder="Telegram ID or 'all'" required />
                 <input id="gift-hours" class="input" type="number" step="0.5" min="0.5" max="8760" placeholder="Hours (e.g. 5)" required />
               </div>
+              <label class="check-row">
+                <input id="gift-unlimited" type="checkbox" />
+                <span>Grant Unlimited Access (no expiry)</span>
+              </label>
               <button class="btn btn-primary btn-sm" type="submit">Send Access Gift</button>
             </form>
 

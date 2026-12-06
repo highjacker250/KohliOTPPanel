@@ -302,12 +302,29 @@
 
   function setupAutoRefresh(seconds) {
     if (state.refreshTimer) clearInterval(state.refreshTimer);
-    const ms = Math.max(10, Math.min(Number(seconds) || 30, 300)) * 1000;
+    state.refreshTimer = null;
+    const rawSec = Number(seconds);
+    const pollSel = $("dash-poll-interval");
+    const liveDot = $("dash-live-dot");
+    const liveLabel = $("dash-live-label");
+    if (rawSec <= 0) {
+      if (pollSel) pollSel.value = "0";
+      if (liveDot) liveDot.className = "dot off";
+      if (liveLabel) liveLabel.textContent = "Live Telemetry Paused";
+      return;
+    }
+    const clamped = Math.max(5, Math.min(rawSec || 30, 300));
+    if (pollSel) {
+      const optExists = Array.from(pollSel.options).some((o) => Number(o.value) === clamped);
+      if (optExists) pollSel.value = String(clamped);
+    }
+    if (liveDot) liveDot.className = "dot on pulse";
+    if (liveLabel) liveLabel.textContent = `Live Telemetry Active (${clamped}s)`;
     state.refreshTimer = setInterval(() => {
       if (!state.token || document.hidden) return;
       if (state.currentScreen === "dashboard") loadDashboard();
       if (state.currentScreen === "devices") loadDevices();
-    }, ms);
+    }, clamped * 1000);
   }
 
   async function checkExistingSession() {
@@ -363,6 +380,8 @@
       $("dash-pool-online").textContent = data.stats.pool_online;
       $("dash-pool-offline").textContent = data.stats.pool_offline;
       $("dash-panels-count").textContent = data.stats.panels_count;
+      if ($("dash-sync-ms")) $("dash-sync-ms").textContent = `${data.stats.sync_ms || 0}ms`;
+      if ($("dash-ref-rate")) $("dash-ref-rate").textContent = `${data.referral_hours ?? 3}h`;
       $("dash-updated-at").textContent = data.stats.cache_updated_at || "Never";
       updateUnreadBadge(data.unread_notifications || 0);
       renderActivityList($("dash-activity-list"), data.recent_activity || []);
@@ -814,11 +833,13 @@
         $("adm-maintenance").checked = Boolean(sys.maintenance_mode);
         $("adm-captcha").checked = Boolean(sys.captcha_enabled);
         if ($("adm-only-phone")) $("adm-only-phone").checked = Boolean(sys.only_phone_devices);
+        if ($("adm-referral-hours")) $("adm-referral-hours").value = sys.referral_hours ?? 3;
         $("adm-threshold").value = sys.online_threshold_sec || 180;
         $("adm-health-kv").innerHTML = `
           <div><span class="muted">Database</span><strong class="${sys.db_ok ? "text-green" : "text-red"}">${escapeHtml(sys.db_backend)} (${sys.db_ok ? "Healthy" : "Error"})</strong></div>
           <div><span class="muted">Service Mode</span><strong class="mono">${escapeHtml(sys.mode)}</strong></div>
           <div><span class="muted">Bot Polling</span><strong>${sys.bot_running ? "Running" : escapeHtml(sys.bot_status)}</strong></div>
+          <div><span class="muted">Firebase Sync Latency</span><strong class="mono">${Number(sys.sync_ms || 0)}ms</strong></div>
           <div><span class="muted">HTTPS Mini App URL</span><strong>${sys.webapp_url_configured ? "Configured" : "Not Set"}</strong></div>
           <div><span class="muted">Active Sessions</span><strong>${ov.active_sessions}</strong></div>
         `;
@@ -829,11 +850,12 @@
           <div class="list-item" style="flex-wrap:wrap;gap:8px;">
             <div>
               <strong>${escapeHtml(u.first_name)} ${u.username ? `(@${escapeHtml(u.username)})` : ""}</strong>
-              <span class="pill" style="margin-left:6px">${u.has_access ? "ACTIVE" : "EXPIRED"}</span>
+              <span class="pill" style="margin-left:6px">${u.is_unlimited ? "UNLIMITED" : u.has_access ? "ACTIVE" : "EXPIRED"}</span>
               <div class="small muted mono">ID ${u.user_id} | Role: ${escapeHtml(u.role)} | Access: ${escapeHtml(u.remaining_label)} | Refs: ${u.referral_count || 0}</div>
             </div>
             <div class="btn-row">
               <button class="btn btn-ghost btn-sm quick-gift-btn" data-uid="${u.user_id}" type="button">+24h</button>
+              <button class="btn btn-ghost btn-sm quick-unlim-btn" data-uid="${u.user_id}" type="button">Unlimited</button>
               <button class="btn btn-danger btn-sm quick-revoke-btn" data-uid="${u.user_id}" type="button">Revoke</button>
               ${u.is_root_admin ? `<span class="pill">ROOT</span>` : `<button class="btn btn-ghost btn-sm toggle-role-btn" data-uid="${u.user_id}" data-next="${u.is_admin ? "user" : "admin"}" type="button">${u.is_admin ? "Demote" : "Make Admin"}</button>`}
             </div>
@@ -847,6 +869,18 @@
                 body: JSON.stringify({ target: btn.dataset.uid, hours: 24 }),
               });
               showToast(`Gifted +24h to ${btn.dataset.uid}`);
+              loadAdminTab("users");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        $("adm-users-list").querySelectorAll(".quick-unlim-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api("/api/admin/gift", {
+                method: "POST",
+                body: JSON.stringify({ target: btn.dataset.uid, unlimited: true }),
+              });
+              showToast(`Granted Unlimited access to ${btn.dataset.uid}`);
               loadAdminTab("users");
             } catch (err) { showToast(err.message); }
           };
@@ -1158,6 +1192,11 @@
     };
 
     $("btn-dash-refresh").onclick = refreshDevicesBackend;
+    if ($("dash-poll-interval")) {
+      $("dash-poll-interval").onchange = (e) => {
+        setupAutoRefresh(Number(e.target.value));
+      };
+    }
     $("btn-stats-refresh").onclick = loadStats;
     $("btn-devices-refresh").onclick = refreshDevicesBackend;
     $("btn-goto-admin-devices").onclick = () => {
@@ -1250,24 +1289,37 @@
             maintenance_mode: $("adm-maintenance").checked,
             captcha_enabled: $("adm-captcha").checked,
             only_phone_devices: $("adm-only-phone") ? $("adm-only-phone").checked : false,
+            referral_hours: $("adm-referral-hours") ? (Number($("adm-referral-hours").value) || 3) : 3,
             online_threshold_sec: Number($("adm-threshold").value) || 180,
           }),
         });
         showToast("System configuration saved");
       } catch (err) { showToast(err.message); }
     };
+    if ($("gift-unlimited")) {
+      $("gift-unlimited").onchange = (e) => {
+        const isUnlim = Boolean(e.target.checked);
+        $("gift-hours").disabled = isUnlim;
+        $("gift-hours").required = !isUnlim;
+        if (isUnlim) $("gift-hours").value = "";
+      };
+    }
     $("gift-form").onsubmit = async (e) => {
       e.preventDefault();
       try {
+        const isUnlim = Boolean($("gift-unlimited") && $("gift-unlimited").checked);
         const res = await api("/api/admin/gift", {
           method: "POST",
           body: JSON.stringify({
             target: $("gift-target").value.trim(),
-            hours: Number($("gift-hours").value),
+            hours: isUnlim ? 0 : Number($("gift-hours").value),
+            unlimited: isUnlim,
           }),
         });
-        showToast(`Gifted +${res.hours}h to ${res.gifted_count} user(s)`);
+        showToast(res.unlimited ? `Granted Unlimited access to ${res.gifted_count} user(s)` : `Gifted +${res.hours}h to ${res.gifted_count} user(s)`);
         $("gift-form").reset();
+        $("gift-hours").disabled = false;
+        $("gift-hours").required = true;
         loadAdminTab("users");
       } catch (err) { showToast(err.message); }
     };
@@ -1306,7 +1358,7 @@
       $("btn-adm-sync-fb").onclick = async () => {
         try {
           const res = await api("/api/admin/firebases/sync", { method: "POST" });
-          showToast(`Synced ${res.panels_count} panel(s): ${res.pool_online} online`);
+          showToast(`Synced ${res.panels_count} panel(s) in ${res.sync_ms || 0}ms: ${res.pool_online} online`);
           loadAdminTab("devices");
         } catch (err) { showToast(err.message); }
       };

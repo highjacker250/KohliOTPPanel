@@ -9,6 +9,7 @@ and enrolled device visibility.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -131,8 +132,16 @@ async def probe_firebase_panel(fb_url: str) -> Dict[str, Any]:
         return {"ok": False, "error": "Firebase database has no readable clients/devices node."}
 
 
-async def _fetch_panel_clients(fb_url: str, fb_tag: str) -> Tuple[str, Dict[str, dict], int, int]:
-    async with aiohttp.ClientSession() as session:
+async def _fetch_panel_clients(
+    fb_url: str,
+    fb_tag: str,
+    *,
+    session: Optional[aiohttp.ClientSession] = None,
+) -> Tuple[str, Dict[str, dict], int, int]:
+    owns_session = session is None
+    if owns_session:
+        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=FB_REQUEST_TIMEOUT))
+    try:
         clients, st = await _fetch_json_with_retry(session, _build_endpoint(fb_url, "clients"))
         if st != "SUCCESS" or not isinstance(clients, dict) or not clients:
             clients, st = await _fetch_json_with_retry(session, _build_endpoint(fb_url, "devices"))
@@ -187,10 +196,14 @@ async def _fetch_panel_clients(fb_url: str, fb_tag: str) -> Tuple[str, Dict[str,
                 "real_cid": cid_str,
             }
         return fb_tag, devices, online_count, offline_count
+    finally:
+        if owns_session and session is not None:
+            await session.close()
 
 
 async def refresh_firebase_metadata(fb_entries: List[dict]) -> Dict[str, Any]:
-    """Refresh device counts & hardware status across configured Firebase panels (deduplicated)."""
+    """Refresh device counts & hardware status concurrently using shared connection pooling."""
+    t_start = time.monotonic()
     fb_list: List[Tuple[str, str]] = []
     seen_urls: set = set()
     for idx, item in enumerate(fb_entries or []):
@@ -209,13 +222,17 @@ async def refresh_firebase_metadata(fb_entries: List[dict]) -> Dict[str, Any]:
             "raw_online_count": 0,
             "offline_count": 0,
             "per_fb": {},
+            "sync_ms": 0,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
-    results = await asyncio.gather(
-        *[_fetch_panel_clients(url, tag) for url, tag in fb_list],
-        return_exceptions=True,
-    )
+    connector = aiohttp.TCPConnector(limit=16, ttl_dns_cache=300)
+    timeout = aiohttp.ClientTimeout(total=FB_REQUEST_TIMEOUT)
+    async with aiohttp.ClientSession(connector=connector, timeout=timeout) as shared_session:
+        results = await asyncio.gather(
+            *[_fetch_panel_clients(url, tag, session=shared_session) for url, tag in fb_list],
+            return_exceptions=True,
+        )
     merged_devices: Dict[str, dict] = {}
     per_fb: Dict[str, dict] = {}
     total_online = 0
@@ -236,5 +253,6 @@ async def refresh_firebase_metadata(fb_entries: List[dict]) -> Dict[str, Any]:
         "raw_online_count": total_online,
         "offline_count": total_offline,
         "per_fb": per_fb,
+        "sync_ms": max(1, int((time.monotonic() - t_start) * 1000)),
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }

@@ -50,7 +50,7 @@ from backend.firebase_sync import (
 )
 from config.premium_emoji_ids import get_emoji_id, strip_tg_emoji_tags, tg_emoji
 from config.settings import get_settings
-from database.db import KohliDatabase
+from database.db import KohliDatabase, UNLIMITED_ACCESS_EPOCH
 
 # ============================================================
 # CONFIG & SHARED DATABASE
@@ -270,13 +270,20 @@ def _is_admin(uid: int) -> bool:
 
 def _sync_runtime_flags_from_db():
     """Keep bot memory synchronized with updates made via the Mini App Admin Panel."""
-    global maintenance_mode, captcha_enabled, REQUIRED_CHANNELS, global_fb_list, global_device_cache
+    global maintenance_mode, captcha_enabled, REQUIRED_CHANNELS, global_fb_list, global_device_cache, REFERRAL_HOURS, REFERRAL_SECONDS
     maint = shared_db.get_bot_state("maintenance_mode")
     if isinstance(maint, dict) and "enabled" in maint:
         maintenance_mode = bool(maint["enabled"])
     cap = shared_db.get_bot_state("captcha_enabled")
     if isinstance(cap, dict) and "enabled" in cap:
         captcha_enabled = bool(cap["enabled"])
+    ref_cfg = shared_db.get_bot_state("referral_hours")
+    if isinstance(ref_cfg, dict) and "hours" in ref_cfg:
+        try:
+            REFERRAL_HOURS = max(0.5, min(float(ref_cfg["hours"]), 720.0))
+            REFERRAL_SECONDS = int(REFERRAL_HOURS * 3600)
+        except (TypeError, ValueError):
+            pass
     REQUIRED_CHANNELS = _load_required_channels()
     global_fb_list = _load_global_firebases()
     global_device_cache = _load_global_device_cache()
@@ -335,6 +342,9 @@ def has_access(user_id: int) -> bool:
 def format_remaining_time(user_id: int) -> str:
     if _is_admin(user_id):
         return "Unlimited"
+    rec = _ensure_user_record(user_id)
+    if float(rec.get("access_expires_at") or 0.0) >= UNLIMITED_ACCESS_EPOCH:
+        return "Unlimited"
     remaining = get_remaining_seconds(user_id)
     if remaining <= 0:
         return "Expired"
@@ -347,11 +357,14 @@ def format_remaining_time(user_id: int) -> str:
     return f"{minutes}m"
 
 
-def grant_access(user_id: int, seconds: int):
+def grant_access(user_id: int, seconds: int = 0, *, unlimited: bool = False):
     rec = _ensure_user_record(user_id)
     now = time.time()
     current = rec.get("access_expires_at", 0.0)
-    rec["access_expires_at"] = (now + seconds) if current < now else (current + seconds)
+    if unlimited or current >= UNLIMITED_ACCESS_EPOCH:
+        rec["access_expires_at"] = UNLIMITED_ACCESS_EPOCH
+    else:
+        rec["access_expires_at"] = (now + seconds) if current < now else (current + seconds)
     rec["expired_notified"] = False
     shared_db.upsert_user(
         user_id,
@@ -365,7 +378,12 @@ def grant_access(user_id: int, seconds: int):
         message=f"Access extended. Remaining: {format_remaining_time(user_id)}.",
         category="success",
     )
-    shared_db.log_activity(user_id=user_id, action="bot_access_granted", target=f"+{seconds}s", source="bot")
+    shared_db.log_activity(
+        user_id=user_id,
+        action="bot_access_granted",
+        target="unlimited" if unlimited else f"+{seconds}s",
+        source="bot",
+    )
     _save_referral_db()
 
 
@@ -1037,8 +1055,9 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
                 "primary",
                 emoji_name="FILTER_ICON",
             ),
-            styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW"),
+            styled_button("REFER HOURS", "admin_set_ref_hours", "primary", emoji_name="TIMER_CLOCK"),
         ],
+        [styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW")],
     ])
 
 
@@ -1049,10 +1068,13 @@ def admin_gift_kb():
             styled_button("GIFT ALL USERS", "admin_gift_all", "success", emoji_name="USERS_GROUP"),
         ],
         [
-            styled_button("REVOKE SINGLE USER", "admin_revoke_single", "danger", emoji_name="DELETE_TRASH"),
-            styled_button("REVOKE ALL ACCESS", "admin_revoke_all", "danger", emoji_name="ERROR_CROSS"),
+            styled_button("GIFT UNLIMITED", "admin_gift_unlimited", "success", emoji_name="SPARK_BOLT"),
+            styled_button("REVOKE SINGLE", "admin_revoke_single", "danger", emoji_name="DELETE_TRASH"),
         ],
-        [styled_button("ADMIN PANEL", "admin_back", "primary", emoji_name="BACK_ARROW")],
+        [
+            styled_button("REVOKE ALL ACCESS", "admin_revoke_all", "danger", emoji_name="ERROR_CROSS"),
+            styled_button("ADMIN PANEL", "admin_back", "primary", emoji_name="BACK_ARROW"),
+        ],
     ])
 
 
@@ -1810,6 +1832,58 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if action == "gift_unlimited":
+        if text.lower() == "all":
+            for t_uid in list(known_users):
+                grant_access(t_uid, unlimited=True)
+            context.user_data.pop("admin_action", None)
+            shared_db.log_audit(actor_user_id=uid, action="bot_gift_unlimited_all", target=f"{len(known_users)} users", source="bot")
+            await _safe_send_html(
+                context.bot,
+                update.effective_chat.id,
+                _bold_blockquote(f"{tg_emoji('SPARK_BOLT')} Unlimited access granted to all {len(known_users)} users."),
+                reply_markup=admin_panel_kb(),
+            )
+            return
+        try:
+            target_uid = int(text)
+        except ValueError:
+            await _safe_send_html(context.bot, update.effective_chat.id, _bold_blockquote("Send numeric Telegram user ID or <code>all</code>."), reply_markup=admin_gift_kb())
+            return
+        grant_access(target_uid, unlimited=True)
+        context.user_data.pop("admin_action", None)
+        shared_db.log_audit(actor_user_id=uid, action="bot_gift_unlimited_user", target=str(target_uid), source="bot")
+        await _safe_send_html(
+            context.bot,
+            update.effective_chat.id,
+            _bold_blockquote(f"{tg_emoji('SPARK_BOLT')} Unlimited access granted to <code>{target_uid}</code>."),
+            reply_markup=admin_panel_kb(),
+        )
+        return
+
+    if action == "set_ref_hours":
+        global REFERRAL_HOURS, REFERRAL_SECONDS
+        try:
+            val = float(text)
+        except ValueError:
+            await _safe_send_html(context.bot, update.effective_chat.id, _bold_blockquote("Send numeric hours (e.g. <code>3</code> or <code>12</code>)."), reply_markup=admin_panel_kb())
+            return
+        if val < 0.5 or val > 720:
+            await _safe_send_html(context.bot, update.effective_chat.id, _bold_blockquote("Hours must be between 0.5 and 720."), reply_markup=admin_panel_kb())
+            return
+        REFERRAL_HOURS = round(val, 2)
+        REFERRAL_SECONDS = int(REFERRAL_HOURS * 3600)
+        shared_db.set_bot_state("referral_hours", {"hours": REFERRAL_HOURS})
+        context.user_data.pop("admin_action", None)
+        shared_db.log_audit(actor_user_id=uid, action="bot_referral_hours_changed", target=str(REFERRAL_HOURS), source="bot")
+        await _safe_send_html(
+            context.bot,
+            update.effective_chat.id,
+            _bold_blockquote(f"{tg_emoji('TIMER_CLOCK')} Referral reward updated to <b>{REFERRAL_HOURS:g}h</b> per referral."),
+            reply_markup=admin_panel_kb(),
+        )
+        return
+
     if action == "add_firebase":
         url = normalize_firebase_url(text)
         if not url:
@@ -1963,6 +2037,20 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "admin_gift_all":
         context.user_data["admin_action"] = "gift_all"
         await _safe_edit_callback_message(q, f"Send hours to gift all {len(known_users)} users.\nExample: <code>5</code>", reply_markup=admin_gift_kb())
+        return
+
+    if data == "admin_gift_unlimited":
+        context.user_data["admin_action"] = "gift_unlimited"
+        await _safe_edit_callback_message(q, f"{tg_emoji('SPARK_BOLT')} Send numeric Telegram user ID or <code>all</code> to grant Unlimited access.", reply_markup=admin_gift_kb())
+        return
+
+    if data == "admin_set_ref_hours":
+        context.user_data["admin_action"] = "set_ref_hours"
+        await _safe_edit_callback_message(
+            q,
+            f"{tg_emoji('TIMER_CLOCK')} Current reward: <b>{REFERRAL_HOURS:g}h</b> per referral.\nSend new hours (0.5 - 720), e.g. <code>6</code>:",
+            reply_markup=admin_back_kb(),
+        )
         return
 
     if data == "admin_revoke_single":
@@ -2463,7 +2551,7 @@ def build_application(token: Optional[str] = None, *, close_db_on_shutdown: bool
                 r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|"
                 r"toggle_maintenance|toggle_captcha|toggle_phone_only|remove_channel:.+|set_default_channel:.+|"
                 r"verify_channel:.+|fb_refresh:.+|fb_approve:.+|fb_delete:.+|fb_info:.+|"
-                r"gift_access|gift_single|gift_all|revoke_single|revoke_all|revoke_all_confirm)$"
+                r"gift_access|gift_single|gift_all|gift_unlimited|set_ref_hours|revoke_single|revoke_all|revoke_all_confirm)$"
             ),
         )
     )

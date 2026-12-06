@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 
 DEFAULT_ONLINE_THRESHOLD_SEC = 180
+UNLIMITED_ACCESS_EPOCH = 4102444800.0
 
 
 def utc_now_iso() -> str:
@@ -662,7 +663,8 @@ class KohliDatabase:
         uid = int(row["user_id"])
         is_admin = uid in self.admin_ids or row["role"] == "admin"
         expires_at = float(row["access_expires_at"] or 0.0)
-        remaining_sec = 0.0 if is_admin else max(0.0, expires_at - time.time())
+        is_unlimited = is_admin or expires_at >= UNLIMITED_ACCESS_EPOCH
+        remaining_sec = 0.0 if is_unlimited else max(0.0, expires_at - time.time())
         try:
             referrals = json.loads(row["referrals_json"] or "[]")
         except json.JSONDecodeError:
@@ -676,9 +678,10 @@ class KohliDatabase:
             "role": "admin" if is_admin else "user",
             "is_admin": is_admin,
             "is_root_admin": uid in self.admin_ids,
+            "is_unlimited": is_unlimited,
             "access_expires_at": expires_at,
-            "remaining_seconds": None if is_admin else int(remaining_sec),
-            "has_access": True if is_admin else remaining_sec > 0,
+            "remaining_seconds": None if is_unlimited else int(remaining_sec),
+            "has_access": True if is_unlimited else remaining_sec > 0,
             "referred_by": row["referred_by"],
             "referral_count": int(row["referral_count"] or 0),
             "referrals": referrals,
@@ -699,14 +702,17 @@ class KohliDatabase:
             row = self._fetchone_dict("SELECT COUNT(*) AS cnt FROM users")
             return int(row["cnt"]) if row else 0
 
-    def grant_user_access(self, user_id: int, seconds: int) -> Dict[str, Any]:
+    def grant_user_access(self, user_id: int, seconds: int = 0, *, unlimited: bool = False) -> Dict[str, Any]:
         now_epoch = time.time()
         with self._lock:
             user = self.get_user(user_id)
             if not user:
                 user = self.upsert_user(user_id)
             current = float(user["access_expires_at"] or 0.0)
-            new_expiry = (now_epoch + seconds) if current < now_epoch else (current + seconds)
+            if unlimited or current >= UNLIMITED_ACCESS_EPOCH:
+                new_expiry = UNLIMITED_ACCESS_EPOCH
+            else:
+                new_expiry = (now_epoch + seconds) if current < now_epoch else (current + seconds)
             self._exec(
                 "UPDATE users SET access_expires_at = ?, expired_notified = 0, updated_at = ? WHERE user_id = ?",
                 (new_expiry, utc_now_iso(), user_id),

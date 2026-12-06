@@ -154,9 +154,17 @@ class TestBotModuleIntegration(unittest.TestCase):
                 gift_cbs = [btn.callback_data for row in gift_kb.inline_keyboard for btn in row]
                 self.assertIn("admin_revoke_single", gift_cbs)
                 self.assertIn("admin_revoke_all", gift_cbs)
+                self.assertIn("admin_gift_unlimited", gift_cbs)
+                mod.grant_access(5555, unlimited=True)
+                self.assertEqual(mod.format_remaining_time(5555), "Unlimited")
                 mod.revoke_access(5555)
                 self.assertEqual(mod.get_remaining_seconds(5555), 0)
                 self.assertEqual(mod.shared_db.revoke_all_user_access(exclude_admins=True), 1)
+
+                # Verify dynamic referral hours sync from shared_db -> bot
+                mod.shared_db.set_bot_state("referral_hours", {"hours": 8})
+                mod._sync_runtime_flags_from_db()
+                self.assertEqual(mod.REFERRAL_HOURS, 8.0)
 
                 dev_kb = mod.device_list_kb(
                     [{"device_key": "FB1|d1", "device_uid": "DEV-1", "name": "WithNum", "phone": "9876543210", "online": True}],
@@ -234,10 +242,18 @@ class TestProductionReadiness(unittest.TestCase):
         self.assertIn("bot-key-form", index_html)
         self.assertIn("screen-admin", index_html)
         self.assertIn("btn-filter-has-phone", index_html)
+        self.assertIn("dash-poll-interval", index_html)
+        self.assertIn("adm-referral-hours", index_html)
+        self.assertIn("gift-unlimited", index_html)
         self.assertIn("<svg", app_js)
         self.assertIn("prefers-reduced-motion", styles_css)
         self.assertIn("overflow-x: clip", styles_css)
         self.assertIn(":focus-visible", styles_css)
+        self.assertIn("body::before", styles_css)
+        self.assertIn("bracket-frame", styles_css)
+        self.assertIn("perspective(", styles_css)
+        self.assertIn("@media (max-width: 600px)", styles_css)
+        self.assertIn("@media (min-width: 720px)", styles_css)
         self.assertNotIn("transition: all", styles_css)
 
     def test_database_persistence_across_restart(self):
@@ -1064,6 +1080,21 @@ class TestUpgradedFeaturesAPI(AioHTTPTestCase):
         def_num_res = await (await self.client.get("/api/devices", headers=user_hdr)).json()
         self.assertEqual(def_num_res["total"], 1)
         await self.client.put("/api/admin/config", headers=adm_hdr, json={"only_phone_devices": False})
+
+        # Configurable per-referral hours & Unlimited access grant + revoke
+        cfg_ref = await self.client.put("/api/admin/config", headers=adm_hdr, json={"referral_hours": 12.5})
+        self.assertEqual(cfg_ref.status, 200)
+        self.assertEqual((await cfg_ref.json())["config"]["referral_hours"], 12.5)
+        dash_after_ref = await (await self.client.get("/api/dashboard", headers=user_hdr)).json()
+        self.assertEqual(dash_after_ref["referral_hours"], 12.5)
+        self.assertIn("sync_ms", dash_after_ref["stats"])
+
+        unlim = await self.client.post("/api/admin/gift", headers=adm_hdr, json={"target": "2002", "unlimited": True})
+        self.assertEqual(unlim.status, 200)
+        self.assertTrue((await unlim.json())["unlimited"])
+        self.assertTrue(self.db.get_user(2002)["is_unlimited"])
+        await self.client.post("/api/admin/revoke-access", headers=adm_hdr, json={"target": "2002"})
+        self.assertFalse(self.db.get_user(2002)["is_unlimited"])
 
 
 if __name__ == "__main__":
