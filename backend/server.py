@@ -25,6 +25,7 @@ SETTINGS_KEY = web.AppKey("settings", Settings)
 DB_KEY = web.AppKey("db", KohliDatabase)
 FRONTEND_DIR_KEY = web.AppKey("frontend_dir", Path)
 BOT_USERNAME_KEY = web.AppKey("bot_username", str)
+RUNTIME_STATUS_KEY = web.AppKey("runtime_status", dict)
 
 
 def _format_remaining(user: Dict[str, Any]) -> str:
@@ -107,13 +108,17 @@ def _require_admin(request: web.Request) -> Dict[str, Any]:
 async def handle_health(request: web.Request) -> web.Response:
     db: KohliDatabase = request.app[DB_KEY]
     settings: Settings = request.app[SETTINGS_KEY]
+    runtime_status = request.app.get(RUNTIME_STATUS_KEY) or {}
     db_ok = db.ping()
     payload = {
         "ok": db_ok,
         "service": "kohli-otp-miniapp",
+        "mode": runtime_status.get("mode", "web_only"),
         "db_backend": db.backend_name,
         "bot_token_configured": bool(settings.bot_token),
         "webapp_https_configured": settings.is_https_webapp,
+        "bot_running": bool(runtime_status.get("bot_running", False)),
+        "bot_status": runtime_status.get("bot_status", "not_started"),
         "users_count": db.count_users() if db_ok else 0,
         "active_sessions": db.count_active_sessions() if db_ok else 0,
     }
@@ -782,6 +787,7 @@ def create_app(
     app[DB_KEY] = database
     app[FRONTEND_DIR_KEY] = static_dir
     app[BOT_USERNAME_KEY] = ""
+    app[RUNTIME_STATUS_KEY] = {"mode": "web_only", "bot_running": False, "bot_status": "disabled"}
 
     app.router.add_get("/api/health", handle_health)
     app.router.add_post("/api/auth/telegram", handle_auth_telegram)

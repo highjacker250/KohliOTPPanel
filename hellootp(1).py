@@ -3299,25 +3299,48 @@ async def panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
-# MAIN
+# MAIN / APPLICATION BUILDER
 # ============================================================
-def main():
+async def _bot_post_init(application):
+    global bot_instance, BOT_USERNAME
+    bot_instance = application.bot
+    try:
+        me = await application.bot.get_me()
+        BOT_USERNAME = me.username or "YourBot"
+        logger.info("Bot username cached: @%s", BOT_USERNAME)
+    except Exception as exc:
+        logger.warning("could not cache bot username: %s", exc)
+        BOT_USERNAME = "YourBot"
+    application.bot_data["maintenance_task"] = asyncio.create_task(
+        _maintenance_loop(application.bot))
+    application.bot_data["device_refresh_task"] = asyncio.create_task(
+        _global_device_refresh_loop())
+
+
+async def _bot_post_stop(application, *, close_db: bool = True):
+    task = application.bot_data.pop("maintenance_task", None)
+    if task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    task = application.bot_data.pop("device_refresh_task", None)
+    if task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    await _post_stop(application)
+    if close_db:
+        shared_db.close()
+
+
+def build_application(token: Optional[str] = None, *, close_db_on_shutdown: bool = True) -> Application:
+    """Build and configure the python-telegram-bot Application with all handlers."""
     global bot_instance
-    if not BOT_TOKEN:
+    resolved_token = (token if token is not None else BOT_TOKEN).strip()
+    if not resolved_token:
         raise RuntimeError(
             "BOT_TOKEN is not set. Configure BOT_TOKEN in environment variables or config/.env."
         )
-    print("=" * 60)
-    print("  Firebase Connector — OTP Bot FINAL")
-    print(f"  Max Firebases: {MAX_FIREBASES}")
-    print(f"  Global FBs: {len(global_fb_list)}")
-    print(f"  Force-join: {len(REQUIRED_CHANNELS)}")
-    print(f"  Captcha: {'ON' if captcha_enabled else 'OFF'}")
-    print(f"  Referral: 1 refer = {REFERRAL_HOURS} hours")
-    print(f"  SMS Monitor idle timeout: {SMS_MONITOR_IDLE_TIMEOUT // 60} minutes")
-    print("=" * 60)
 
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(resolved_token).build()
     bot_instance = app.bot
 
     app.add_handler(CommandHandler("start", start_cmd))
@@ -3339,35 +3362,65 @@ def main():
         text_router))
     app.add_error_handler(_telegram_error_handler)
 
-    async def _post_init(application):
-        global bot_instance, BOT_USERNAME
-        bot_instance = application.bot
-        try:
-            me = await application.bot.get_me()
-            BOT_USERNAME = me.username or "YourBot"
-            logger.info("Bot username cached: @%s", BOT_USERNAME)
-        except Exception as exc:
-            logger.warning("could not cache bot username: %s", exc)
-            BOT_USERNAME = "YourBot"
-        application.bot_data["maintenance_task"] = asyncio.create_task(
-            _maintenance_loop(application.bot))
-        application.bot_data["device_refresh_task"] = asyncio.create_task(
-            _global_device_refresh_loop())
+    app.post_init = _bot_post_init
+    if close_db_on_shutdown:
+        app.post_shutdown = _bot_post_stop
+    else:
+        async def _post_stop_keep_db(application):
+            await _bot_post_stop(application, close_db=False)
+        app.post_shutdown = _post_stop_keep_db
+    return app
 
-    async def _post_stop_with_cleanup(application):
-        task = application.bot_data.pop("maintenance_task", None)
-        if task and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        task = application.bot_data.pop("device_refresh_task", None)
-        if task and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await _post_stop(application)
-        shared_db.close()
 
-    app.post_init = _post_init
-    app.post_shutdown = _post_stop_with_cleanup
+async def start_bot_async(app: Application, *, error_callback=None) -> None:
+    """Start the Telegram bot non-blockingly inside an existing asyncio event loop."""
+    await app.initialize()
+    if app.post_init:
+        await app.post_init(app)
+    await app.start()
+    if app.updater:
+        await app.updater.start_polling(
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=True,
+            error_callback=error_callback,
+        )
+    logger.info("Telegram bot polling started.")
+
+
+async def stop_bot_async(app: Application, *, close_db: bool = False) -> None:
+    """Gracefully stop polling, handlers, background tasks, and bot HTTP sessions."""
+    try:
+        if app.updater and app.updater.running:
+            await app.updater.stop()
+    except Exception as exc:
+        logger.warning("Error stopping bot updater: %s", exc)
+    try:
+        if app.running:
+            await app.stop()
+    except Exception as exc:
+        logger.warning("Error stopping bot application: %s", exc)
+    try:
+        await _bot_post_stop(app, close_db=close_db)
+    except Exception as exc:
+        logger.warning("Error during bot post_stop: %s", exc)
+    try:
+        await app.shutdown()
+    except Exception as exc:
+        logger.warning("Error shutting down bot application: %s", exc)
+
+
+def main():
+    print("=" * 60)
+    print("  Firebase Connector — OTP Bot FINAL")
+    print(f"  Max Firebases: {MAX_FIREBASES}")
+    print(f"  Global FBs: {len(global_fb_list)}")
+    print(f"  Force-join: {len(REQUIRED_CHANNELS)}")
+    print(f"  Captcha: {'ON' if captcha_enabled else 'OFF'}")
+    print(f"  Referral: 1 refer = {REFERRAL_HOURS} hours")
+    print(f"  SMS Monitor idle timeout: {SMS_MONITOR_IDLE_TIMEOUT // 60} minutes")
+    print("=" * 60)
+
+    app = build_application()
     print("Bot running...")
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 

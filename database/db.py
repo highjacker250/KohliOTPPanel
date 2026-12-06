@@ -310,6 +310,13 @@ class KohliDatabase:
                 applied_at TEXT NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS polling_locks (
+                lock_name TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                expires_at {float_type} NOT NULL
+            )
+            """,
         ]
 
         with self._lock:
@@ -1176,3 +1183,52 @@ class KohliDatabase:
             )
         if mirror_filename and self.mirror_json:
             atomic_write_json(self.data_dir / mirror_filename, value)
+
+    # ------------------------------------------------------------------
+    # Distributed Single-Instance Polling Lease
+    # ------------------------------------------------------------------
+    def try_acquire_polling_lease(
+        self,
+        owner_id: str,
+        *,
+        lock_name: str = "telegram_polling",
+        ttl_seconds: int = 35,
+    ) -> bool:
+        """Atomically acquire or renew a polling lease to prevent duplicate bot pollers."""
+        now = time.time()
+        expires_at = now + max(10, int(ttl_seconds))
+        with self._lock:
+            self._exec(
+                """
+                INSERT INTO polling_locks (lock_name, owner_id, expires_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(lock_name) DO NOTHING
+                """,
+                (lock_name, owner_id, expires_at),
+            )
+            self._exec(
+                """
+                UPDATE polling_locks
+                SET owner_id = ?, expires_at = ?
+                WHERE lock_name = ? AND (owner_id = ? OR expires_at <= ?)
+                """,
+                (owner_id, expires_at, lock_name, owner_id, now),
+            )
+            row = self._fetchone_dict(
+                "SELECT owner_id FROM polling_locks WHERE lock_name = ?",
+                (lock_name,),
+            )
+            return bool(row and row["owner_id"] == owner_id)
+
+    def release_polling_lease(
+        self,
+        owner_id: str,
+        *,
+        lock_name: str = "telegram_polling",
+    ) -> None:
+        """Release the polling lease if currently held by owner_id."""
+        with self._lock:
+            self._exec(
+                "DELETE FROM polling_locks WHERE lock_name = ? AND owner_id = ?",
+                (lock_name, owner_id),
+            )

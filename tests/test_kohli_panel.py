@@ -201,27 +201,34 @@ class TestProductionReadiness(unittest.TestCase):
 
         render_yaml = (PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8")
         self.assertIn("kohli-otp-db", render_yaml)
-        self.assertIn("python -m backend.server", render_yaml)
-        self.assertIn('python "hellootp(1).py"', render_yaml)
+        self.assertIn("type: web", render_yaml)
+        self.assertNotIn("type: worker", render_yaml)
+        self.assertIn("startCommand: python -m backend.runner", render_yaml)
         self.assertIn("healthCheckPath: /api/health", render_yaml)
         self.assertIn("DATABASE_URL", render_yaml)
         self.assertIn("REQUIRE_POSTGRES", render_yaml)
-        self.assertIn("envVarKey: WEBAPP_URL", render_yaml)
+        self.assertIn("BOT_TOKEN", render_yaml)
+        self.assertIn("ADMIN_IDS", render_yaml)
+        self.assertIn("WEBAPP_URL", render_yaml)
 
         gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
         for sensitive in (".env", "config/.env", "*.db", "*.bak", "bot_users.json", "referrals.json"):
             self.assertIn(sensitive, gitignore)
 
-        # Production guard: refuse SQLite fallback when require_postgres=True
+        # Production guard + polling lease single-instance exclusion
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(RuntimeError):
                 KohliDatabase(Path(tmp) / "ephemeral.db", database_url="", require_postgres=True)
 
-            # Verify schema_migrations initialized on local SQLite
             local_db = KohliDatabase(Path(tmp) / "migrated.db", database_url="", require_postgres=False)
             row = local_db._fetchone_dict("SELECT version FROM schema_migrations WHERE version = 1")
             self.assertIsNotNone(row)
             self.assertEqual(row["version"], 1)
+
+            self.assertTrue(local_db.try_acquire_polling_lease("instance-a", ttl_seconds=30))
+            self.assertFalse(local_db.try_acquire_polling_lease("instance-b", ttl_seconds=30))
+            local_db.release_polling_lease("instance-a")
+            self.assertTrue(local_db.try_acquire_polling_lease("instance-b", ttl_seconds=30))
             local_db.close()
 
         old_port = os.environ.get("PORT")
@@ -462,6 +469,118 @@ class TestMiniAppAPI(AioHTTPTestCase):
         logout = await self.client.post("/api/auth/logout", headers=auth_hdr)
         self.assertEqual(logout.status, 200)
         self.assertEqual((await self.client.get("/api/dashboard", headers=auth_hdr)).status, 401)
+
+
+class TestCombinedRunner(unittest.IsolatedAsyncioTestCase):
+    async def test_combined_web_and_bot_with_crash_isolation_and_graceful_stop(self):
+        import asyncio
+        import socket as py_socket
+        import aiohttp
+        from backend.runner import run_combined_service
+
+        with py_socket.socket(py_socket.AF_INET, py_socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            free_port = s.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = {k: os.environ.get(k) for k in ("DATA_DIR", "DB_PATH", "BOT_TOKEN", "WEBAPP_URL")}
+            try:
+                os.environ["DATA_DIR"] = tmp
+                os.environ["DB_PATH"] = str(Path(tmp) / "combined.db")
+                os.environ["BOT_TOKEN"] = TEST_BOT_TOKEN
+                os.environ["WEBAPP_URL"] = "https://kohli-otp-panel.onrender.com"
+
+                cfg = Settings(
+                    bot_token=TEST_BOT_TOKEN,
+                    admin_ids=[8912420883],
+                    webapp_url="https://kohli-otp-panel.onrender.com",
+                    database_url="",
+                    miniapp_host="127.0.0.1",
+                    miniapp_port=free_port,
+                    session_ttl_seconds=3600,
+                    init_data_max_age_seconds=600,
+                    db_path=Path(tmp) / "combined.db",
+                    data_dir=Path(tmp),
+                    referral_hours=3,
+                    allowed_origins=[],
+                    welcome_image_url="",
+                    require_postgres=False,
+                )
+
+                stop_event = asyncio.Event()
+                lifecycle_events: list[str] = []
+                attempts = 0
+
+                class DummyUpdater:
+                    running = True
+
+                class DummyApp:
+                    updater = DummyUpdater()
+
+                async def fake_start(app, *, error_callback=None):
+                    nonlocal attempts
+                    attempts += 1
+                    lifecycle_events.append(f"start_{attempts}")
+                    if attempts == 1:
+                        raise RuntimeError("Simulated transient Telegram failure")
+
+                async def fake_stop(app, *, close_db=False):
+                    lifecycle_events.append("stop")
+
+                def fake_build(*, token=None, close_db_on_shutdown=False):
+                    lifecycle_events.append("build")
+                    return DummyApp()
+
+                runner_task = asyncio.create_task(
+                    run_combined_service(
+                        settings=cfg,
+                        enable_signal_handlers=False,
+                        external_stop_event=stop_event,
+                        port_override=free_port,
+                        start_bot_fn=fake_start,
+                        stop_bot_fn=fake_stop,
+                        build_bot_fn=fake_build,
+                    )
+                )
+
+                try:
+                    # Wait briefly for HTTP server to come up immediately even if bot fails once
+                    async with aiohttp.ClientSession() as client:
+                        health_data = None
+                        for _ in range(30):
+                            try:
+                                async with client.get(f"http://127.0.0.1:{free_port}/api/health") as resp:
+                                    if resp.status == 200:
+                                        health_data = await resp.json()
+                                        break
+                            except aiohttp.ClientError:
+                                await asyncio.sleep(0.1)
+                        self.assertIsNotNone(health_data)
+                        self.assertTrue(health_data["ok"])
+                        self.assertEqual(health_data["mode"], "combined")
+
+                        # Wait for supervisor backoff retry to reach second attempt (bot_running=True)
+                        for _ in range(70):
+                            async with client.get(f"http://127.0.0.1:{free_port}/api/health") as resp:
+                                health_data = await resp.json()
+                                if health_data.get("bot_running"):
+                                    break
+                            await asyncio.sleep(0.1)
+                        self.assertTrue(health_data["bot_running"])
+                        self.assertEqual(health_data["bot_status"], "polling")
+                finally:
+                    stop_event.set()
+                    await asyncio.wait_for(runner_task, timeout=10.0)
+
+                self.assertIn("start_1", lifecycle_events)
+                self.assertIn("start_2", lifecycle_events)
+                self.assertIn("stop", lifecycle_events)
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
 
 if __name__ == "__main__":
