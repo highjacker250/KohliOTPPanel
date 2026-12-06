@@ -714,6 +714,38 @@ class KohliDatabase:
             self.export_public_state()
             return self.get_user(user_id)  # type: ignore[return-value]
 
+    def revoke_user_access(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """Clear any gifted or referral panel access time for a single user."""
+        with self._lock:
+            user = self.get_user(user_id)
+            if not user:
+                return None
+            self._exec(
+                "UPDATE users SET access_expires_at = 0.0, expired_notified = 1, updated_at = ? WHERE user_id = ?",
+                (utc_now_iso(), user_id),
+            )
+            self.export_public_state()
+            return self.get_user(user_id)
+
+    def revoke_all_user_access(self, *, exclude_admins: bool = True) -> int:
+        """Clear active panel access across users (excluding admins by default)."""
+        with self._lock:
+            users = self.list_users()
+            revoked = 0
+            now_iso = utc_now_iso()
+            for u in users:
+                if exclude_admins and u.get("is_admin"):
+                    continue
+                if float(u.get("access_expires_at") or 0.0) > 0.0:
+                    self._exec(
+                        "UPDATE users SET access_expires_at = 0.0, expired_notified = 1, updated_at = ? WHERE user_id = ?",
+                        (now_iso, int(u["user_id"])),
+                    )
+                    revoked += 1
+            if revoked:
+                self.export_public_state()
+            return revoked
+
     def export_public_state(self) -> None:
         """Keep referrals.json and bot_users.json synchronized in local SQLite mode."""
         if not self.mirror_json:
@@ -1190,6 +1222,7 @@ class KohliDatabase:
         search: str = "",
         status: str = "all",
         panel: str = "all",
+        has_phone_only: bool = False,
         sort_by: str = "status",
         order: str = "desc",
     ) -> List[Dict[str, Any]]:
@@ -1203,6 +1236,8 @@ class KohliDatabase:
             if not dev["consent_granted"] and not (is_admin and include_revoked_for_admin):
                 continue
             if not is_admin and dev["consent_scope"] != "shared_pool" and dev["owner_user_id"] != viewer_user_id:
+                continue
+            if has_phone_only and not str(dev.get("phone") or "").strip():
                 continue
             if status == "online" and not dev["online"]:
                 continue

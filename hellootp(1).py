@@ -846,8 +846,26 @@ def build_welcome_caption_joined(first_name: str, user_id: int) -> str:
     )
 
 
+def _get_welcome_slide_urls() -> List[str]:
+    """Return HTTPS banner URLs for Bot API <tg-slideshow> carousels."""
+    slides: List[str] = []
+    current_webapp = (get_settings().webapp_url or WEBAPP_URL or "").strip().rstrip("/")
+    if current_webapp.startswith("https://"):
+        for asset in ("welcome-banner.jpg", "devices-banner.jpg", "login-hero.png"):
+            slides.append(f"{current_webapp}/assets/{asset}")
+    env_img = str(WELCOME_IMAGE_URL or "").strip()
+    if env_img.startswith("https://") and env_img not in slides:
+        slides.append(env_img)
+    return slides
+
+
+def _local_asset_file(filename: str) -> Optional[str]:
+    candidate = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend", "assets", filename)
+    return candidate if os.path.isfile(candidate) else None
+
+
 def build_welcome_rich_html(first_name: str, user_id: int) -> str:
-    """Build Bot API 10.1-10.3 Rich HTML welcome card with slideshow & expandable guide."""
+    """Build Bot API 10.1-10.3 Rich HTML welcome card with multi-slide carousel & expandable guide."""
     safe_name = html_escape((first_name or "User").strip(), quote=False)
     refer_link = f"https://t.me/{BOT_USERNAME}?start=ref_{user_id}"
     remaining = html_escape(format_remaining_time(user_id), quote=False)
@@ -857,12 +875,13 @@ def build_welcome_rich_html(first_name: str, user_id: int) -> str:
     online_devs = sum(1 for d in consented_devs if d["online"])
 
     slide_block = ""
-    img_url = str(WELCOME_IMAGE_URL or "").strip()
-    if img_url.startswith("https://"):
+    slide_urls = _get_welcome_slide_urls()
+    if slide_urls:
+        imgs = "".join(f"<img src=\"{html_escape(u, quote=True)}\"/>" for u in slide_urls[:4])
         slide_block = (
             "<tg-slideshow>"
-            f"<img src=\"{html_escape(img_url, quote=True)}\"/>"
-            "<figcaption>KOHLI OTP PANEL • Telegram Mini App &amp; Consent Monitor</figcaption>"
+            f"{imgs}"
+            "<figcaption>KOHLI OTP PANEL • Control Center • Hardware Telemetry</figcaption>"
             "</tg-slideshow>"
         )
 
@@ -878,10 +897,10 @@ def build_welcome_rich_html(first_name: str, user_id: int) -> str:
         "<blockquote expandable>"
         f"{tg_emoji('CHANNEL_LINK')} <b>Referral Link:</b><br/><code>{html_escape(refer_link, quote=False)}</code><br/><br/>"
         f"{tg_emoji('KEY_LOGIN')} <b>Quick Guide:</b><br/>"
-        "• Use <b>OPEN PANEL</b> for the live dashboard<br/>"
-        "• Run <code>/loginkey</code> for one-time browser/Mini App login<br/>"
+        "• Tap <b>OPEN PANEL</b> for live telemetry, consent tools &amp; Admin console<br/>"
+        "• Run <code>/loginkey</code> for one-time desktop/browser login<br/>"
         "• Run <code>/profile</code>, <code>/status</code>, or <code>/help</code> anytime<br/>"
-        "• Device tracking uses explicit owner consent &amp; heartbeats only (zero SMS/OTP collection)"
+        "• Zero SMS/OTP capture — strict consent &amp; heartbeat status only"
         "</blockquote>"
     )
 
@@ -895,6 +914,36 @@ def _new_math_captcha():
     op = random.choice(("+", "-", "×"))
     answer = a + b if op == "+" else a - b if op == "-" else a * b
     return f"{a} {op} {b}", answer
+
+
+async def _send_photo_asset_or_url(bot: Bot, chat_id: int, caption_html: str, *, asset_name: str, reply_markup=None) -> bool:
+    local_file = _local_asset_file(asset_name)
+    candidates: List[str] = []
+    if local_file:
+        candidates.append(f"file://{local_file}")
+    env_img = str(WELCOME_IMAGE_URL or "").strip()
+    if env_img.startswith("https://"):
+        candidates.append(env_img)
+
+    for src in candidates:
+        for clean_mode in (False, True):
+            cap = strip_tg_emoji_tags(caption_html) if clean_mode else caption_html
+            mk = _strip_markup_custom_emojis(reply_markup) if clean_mode else reply_markup
+            try:
+                if src.startswith("file://"):
+                    with open(src[7:], "rb") as fh:
+                        await bot.send_photo(chat_id=chat_id, photo=fh, caption=cap, parse_mode="HTML", reply_markup=mk)
+                else:
+                    await bot.send_photo(chat_id=chat_id, photo=src, caption=cap, parse_mode="HTML", reply_markup=mk)
+                return True
+            except BadRequest:
+                if not clean_mode:
+                    continue
+                break
+            except Exception as exc:
+                logger.warning("send_photo candidate failed (%s): %s", asset_name, exc)
+                break
+    return False
 
 
 async def send_welcome_photo(
@@ -919,29 +968,9 @@ async def send_welcome_photo(
             )
             if rich_res is not None:
                 return
-        try:
-            await bot.send_photo(
-                chat_id=chat_id,
-                photo=WELCOME_IMAGE_URL,
-                caption=formatted,
-                parse_mode="HTML",
-                reply_markup=reply_markup,
-            )
+        asset_name = "login-hero.png" if show_force_join else "welcome-banner.jpg"
+        if await _send_photo_asset_or_url(bot, chat_id, formatted, asset_name=asset_name, reply_markup=reply_markup):
             return
-        except BadRequest:
-            try:
-                await bot.send_photo(
-                    chat_id=chat_id,
-                    photo=WELCOME_IMAGE_URL,
-                    caption=strip_tg_emoji_tags(formatted),
-                    parse_mode="HTML",
-                    reply_markup=_strip_markup_custom_emojis(reply_markup),
-                )
-                return
-            except Exception:
-                pass
-        except Exception as exc:
-            logger.warning("send_photo fallback to text: %s", exc)
         await _safe_send_html(bot, chat_id, formatted, reply_markup=reply_markup)
 
 
@@ -1001,15 +1030,29 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
             styled_button(maintenance_label, "admin_toggle_maintenance", "danger", emoji_name="MAINTENANCE_TOOL"),
             styled_button(captcha_label, "admin_toggle_captcha", "primary", emoji_name="CAPTCHA_LOCK"),
         ],
-        [styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW")],
+        [
+            styled_button(
+                "NUMBERED ONLY: ON" if bool((shared_db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False)) else "NUMBERED ONLY: OFF",
+                "admin_toggle_phone_only",
+                "primary",
+                emoji_name="FILTER_ICON",
+            ),
+            styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW"),
+        ],
     ])
 
 
 def admin_gift_kb():
     return InlineKeyboardMarkup([
-        [styled_button("GIFT SINGLE USER", "admin_gift_single", "primary", emoji_name="USER_PROFILE")],
-        [styled_button("GIFT ALL USERS", "admin_gift_all", "success", emoji_name="USERS_GROUP")],
-        [styled_button("ADMIN PANEL", "admin_back", "danger", emoji_name="BACK_ARROW")],
+        [
+            styled_button("GIFT SINGLE USER", "admin_gift_single", "primary", emoji_name="USER_PROFILE"),
+            styled_button("GIFT ALL USERS", "admin_gift_all", "success", emoji_name="USERS_GROUP"),
+        ],
+        [
+            styled_button("REVOKE SINGLE USER", "admin_revoke_single", "danger", emoji_name="DELETE_TRASH"),
+            styled_button("REVOKE ALL ACCESS", "admin_revoke_all", "danger", emoji_name="ERROR_CROSS"),
+        ],
+        [styled_button("ADMIN PANEL", "admin_back", "primary", emoji_name="BACK_ARROW")],
     ])
 
 
@@ -1054,14 +1097,15 @@ def admin_channels_kb():
     return InlineKeyboardMarkup(rows)
 
 
-def device_list_kb(devices: List[dict], page: int = 0) -> InlineKeyboardMarkup:
+def device_list_kb(devices: List[dict], page: int = 0, *, has_phone_only: bool = False) -> InlineKeyboardMarkup:
     total_pages = max(1, (len(devices) + DEVICES_PER_PAGE - 1) // DEVICES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
     start = page * DEVICES_PER_PAGE
     page_items = devices[start:start + DEVICES_PER_PAGE]
     rows = []
     for dev in page_items:
-        label = f"{'ON' if dev['online'] else 'OFF'} | {dev['name']} ({dev['device_uid']})"
+        phone_part = f" • {dev['phone']}" if dev.get("phone") else ""
+        label = f"{'ON' if dev['online'] else 'OFF'} | {dev['name']}{phone_part} ({dev['device_uid']})"
         rows.append([
             styled_button(
                 label[:58],
@@ -1077,7 +1121,11 @@ def device_list_kb(devices: List[dict], page: int = 0) -> InlineKeyboardMarkup:
     if page < total_pages - 1:
         nav.append(styled_button("NEXT", f"devpage:{page + 1}", "primary", emoji_name="NEXT_ARROW"))
     rows.append(nav)
-    rows.append([styled_button("REFRESH", "scan_active", "primary", emoji_name="REFRESH_SYNC")])
+    filter_label = "SHOW ALL DEVICES" if has_phone_only else "ONLY WITH NUMBER"
+    rows.append([
+        styled_button("REFRESH", "scan_active", "primary", emoji_name="REFRESH_SYNC"),
+        styled_button(filter_label, "toggle_phone_filter", "success" if has_phone_only else "primary", emoji_name="FILTER_ICON"),
+    ])
     rows.append([styled_button("BACK", "menu_back", "danger", emoji_name="BACK_ARROW")])
     return InlineKeyboardMarkup(rows)
 
@@ -1737,6 +1785,31 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if action == "revoke_single":
+        try:
+            target_uid = int(text)
+        except ValueError:
+            await _safe_send_html(context.bot, update.effective_chat.id, _bold_blockquote("Send numeric Telegram user ID.\nExample: <code>123456789</code>"), reply_markup=admin_gift_kb())
+            return
+        revoke_access(target_uid)
+        context.user_data.pop("admin_action", None)
+        shared_db.log_audit(actor_user_id=uid, action="bot_revoke_single", target=str(target_uid), source="bot")
+        try:
+            await _safe_send_html(
+                context.bot,
+                target_uid,
+                _bold_blockquote(f"{tg_emoji('WARNING_ALERT')} ACCESS REVOKED\n\nYour gifted/temporary access was removed by Admin."),
+            )
+        except Exception:
+            pass
+        await _safe_send_html(
+            context.bot,
+            update.effective_chat.id,
+            _bold_blockquote(f"{tg_emoji('VERIFY_OK')} Access revoked for user <code>{target_uid}</code>."),
+            reply_markup=admin_panel_kb(),
+        )
+        return
+
     if action == "add_firebase":
         url = normalize_firebase_url(text)
         if not url:
@@ -1892,6 +1965,40 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_edit_callback_message(q, f"Send hours to gift all {len(known_users)} users.\nExample: <code>5</code>", reply_markup=admin_gift_kb())
         return
 
+    if data == "admin_revoke_single":
+        context.user_data["admin_action"] = "revoke_single"
+        await _safe_edit_callback_message(q, f"{tg_emoji('DELETE_TRASH')} Send Telegram user ID to revoke gifted access.\nExample: <code>123456789</code>", reply_markup=admin_gift_kb())
+        return
+
+    if data == "admin_revoke_all":
+        await _safe_edit_callback_message(
+            q,
+            f"{tg_emoji('WARNING_ALERT')} Confirm revoking active gifted/temporary access for all non-admin users?",
+            reply_markup=InlineKeyboardMarkup([
+                [styled_button("CONFIRM REVOKE ALL", "admin_revoke_all_confirm", "danger", emoji_name="DELETE_TRASH")],
+                [styled_button("CANCEL", "admin_gift_access", "primary", emoji_name="BACK_ARROW")],
+            ]),
+        )
+        return
+
+    if data == "admin_revoke_all_confirm":
+        revoked_count = shared_db.revoke_all_user_access(exclude_admins=True)
+        for u_rec_id, rec_obj in list(REFERRAL_DB.items()):
+            try:
+                if not _is_admin(int(u_rec_id)) and isinstance(rec_obj, dict):
+                    rec_obj["access_expires_at"] = 0.0
+                    rec_obj["expired_notified"] = True
+            except Exception:
+                pass
+        _save_referral_db()
+        shared_db.log_audit(actor_user_id=uid, action="bot_revoke_all_access", target=f"{revoked_count} users", source="bot")
+        await _safe_edit_callback_message(
+            q,
+            f"{tg_emoji('VERIFY_OK')} Cleared temporary access for {revoked_count} non-admin users.",
+            reply_markup=admin_panel_kb(),
+        )
+        return
+
     if data == "admin_toggle_maintenance":
         maintenance_mode = not maintenance_mode
         _save_maintenance_mode()
@@ -1909,6 +2016,18 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _save_captcha_enabled()
         shared_db.log_audit(actor_user_id=uid, action="bot_captcha_toggled", target=str(captcha_enabled), source="bot")
         await _safe_edit_callback_message(q, f"{tg_emoji('CAPTCHA_LOCK')} Captcha: {'ON' if captcha_enabled else 'OFF'}", reply_markup=admin_panel_kb())
+        return
+
+    if data == "admin_toggle_phone_only":
+        cur = bool((shared_db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False))
+        nxt = not cur
+        shared_db.set_bot_state("only_phone_devices", {"enabled": nxt})
+        shared_db.log_audit(actor_user_id=uid, action="bot_only_phone_toggled", target=str(nxt), source="bot")
+        await _safe_edit_callback_message(
+            q,
+            f"{tg_emoji('FILTER_ICON')} Numbered Devices Filter: {'ON (Only devices with numbers shown)' if nxt else 'OFF (All devices shown)'}",
+            reply_markup=admin_panel_kb(),
+        )
         return
 
     if data == "admin_back":
@@ -2148,33 +2267,49 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if data in ("device_list", "scan_active") or data.startswith("devpage:"):
+    if data in ("device_list", "scan_active", "toggle_phone_filter") or data.startswith("devpage:"):
         page = 0
-        if data == "scan_active":
+        default_phone_only = bool((shared_db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False))
+        if "has_phone_only" not in context.user_data:
+            context.user_data["has_phone_only"] = default_phone_only
+        if data == "toggle_phone_filter":
+            context.user_data["has_phone_only"] = not bool(context.user_data["has_phone_only"])
+        elif data == "scan_active":
             await _safe_edit_callback_message(q, f"{tg_emoji('REFRESH_SYNC')} Syncing consented devices...")
             await refresh_global_device_cache()
         elif data.startswith("devpage:"):
             page = int(data.split(":", 1)[1])
-        devices = shared_db.list_consented_devices(viewer_user_id=uid, is_admin=is_adm)
+
+        has_phone_only = bool(context.user_data.get("has_phone_only", default_phone_only))
+        devices = shared_db.list_consented_devices(
+            viewer_user_id=uid,
+            is_admin=is_adm,
+            has_phone_only=has_phone_only,
+        )
         online_cnt = sum(1 for d in devices if d["online"])
+        filter_mode_label = "Only Devices With Number" if has_phone_only else "All Enrolled Devices"
         if not devices:
             await _safe_edit_callback_message(
                 q,
-                f"{tg_emoji('DEVICE_PHONE')} CONSENTED DEVICES\n\n"
-                "No consent-enrolled devices found yet.\n"
-                "Enroll a device in the Mini App (or approve Firebase consent in Admin).",
+                f"{tg_emoji('DEVICE_PHONE')} CONSENTED DEVICES\nFilter: {filter_mode_label}\n\n"
+                "No matching consent-enrolled devices found yet.\n"
+                "Enroll a device with a number in the Mini App or switch filter.",
                 reply_markup=InlineKeyboardMarkup([
                     [open_panel_button("OPEN PANEL")],
-                    [styled_button("REFRESH", "scan_active", "primary", emoji_name="REFRESH_SYNC")],
+                    [
+                        styled_button("REFRESH", "scan_active", "primary", emoji_name="REFRESH_SYNC"),
+                        styled_button("SHOW ALL DEVICES" if has_phone_only else "ONLY WITH NUMBER", "toggle_phone_filter", "primary", emoji_name="FILTER_ICON"),
+                    ],
                     [styled_button("BACK", "menu_back", "danger", emoji_name="BACK_ARROW")],
                 ]),
             )
             return
         await _safe_edit_callback_message(
             q,
-            f"{tg_emoji('DEVICE_PHONE')} CONSENTED DEVICES\n\n"
+            f"{tg_emoji('DEVICE_PHONE')} CONSENTED DEVICES\n"
+            f"Filter: {filter_mode_label}\n"
             f"{tg_emoji('STATUS_ONLINE')} Online: {online_cnt} | {tg_emoji('STATUS_OFFLINE')} Offline: {len(devices) - online_cnt}",
-            reply_markup=device_list_kb(devices, page=page),
+            reply_markup=device_list_kb(devices, page=page, has_phone_only=has_phone_only),
         )
         return
 
@@ -2188,10 +2323,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=InlineKeyboardMarkup([[styled_button("BACK", "device_list", "danger", emoji_name="BACK_ARROW")]]),
             )
             return
+        phone_line = f"Number: <code>{dev['phone']}</code>\n" if dev.get("phone") else ""
         await _safe_edit_callback_message(
             q,
             f"{tg_emoji('DEVICE_PHONE')} {dev['name']}\n\n"
             f"UID: <code>{dev['device_uid']}</code>\n"
+            f"{phone_line}"
             f"Panel: <code>{dev['panel_tag']}</code>\n"
             f"Status: {'ONLINE' if dev['online'] else 'OFFLINE'} ({dev['status_source']})\n"
             f"{tg_emoji('NETWORK_SIGNAL')} Network: {dev['network']}\n"
@@ -2324,9 +2461,9 @@ def build_application(token: Optional[str] = None, *, close_db_on_shutdown: bool
             admin_callback,
             pattern=(
                 r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|"
-                r"toggle_maintenance|toggle_captcha|remove_channel:.+|set_default_channel:.+|"
+                r"toggle_maintenance|toggle_captcha|toggle_phone_only|remove_channel:.+|set_default_channel:.+|"
                 r"verify_channel:.+|fb_refresh:.+|fb_approve:.+|fb_delete:.+|fb_info:.+|"
-                r"gift_access|gift_single|gift_all)$"
+                r"gift_access|gift_single|gift_all|revoke_single|revoke_all|revoke_all_confirm)$"
             ),
         )
     )
@@ -2334,7 +2471,7 @@ def build_application(token: Optional[str] = None, *, close_db_on_shutdown: bool
         CallbackQueryHandler(
             menu_callback,
             pattern=(
-                r"^(device_list|menu_back|dev:.+|force_verify|scan_active|noop|devpage:\d+|"
+                r"^(device_list|menu_back|dev:.+|force_verify|scan_active|toggle_phone_filter|noop|devpage:\d+|"
                 r"get_login_key|user_profile|bot_status|help_support|private_channel_notice|"
                 r"open_panel_unconfigured)$"
             ),

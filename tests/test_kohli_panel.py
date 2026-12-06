@@ -140,11 +140,30 @@ class TestBotModuleIntegration(unittest.TestCase):
                 active_chs = mod._load_required_channels()
                 self.assertTrue(any(c["id"] == "@kohli_test_pub" for c in active_chs))
 
-                # Verify Bot API 10.1-10.3 Rich HTML builders & fallback
+                # Verify Bot API 10.1-10.3 Rich HTML builders & multi-slide welcome banners
+                slides = mod._get_welcome_slide_urls()
+                self.assertGreaterEqual(len(slides), 3)
                 welcome_rich = mod.build_welcome_rich_html("Kohli", 5555)
                 self.assertIn("<h2>", welcome_rich)
                 self.assertIn("<tg-slideshow>", welcome_rich)
+                self.assertIn("welcome-banner.jpg", welcome_rich)
+                self.assertIn("devices-banner.jpg", welcome_rich)
                 self.assertIn("<blockquote expandable>", welcome_rich)
+
+                gift_kb = mod.admin_gift_kb()
+                gift_cbs = [btn.callback_data for row in gift_kb.inline_keyboard for btn in row]
+                self.assertIn("admin_revoke_single", gift_cbs)
+                self.assertIn("admin_revoke_all", gift_cbs)
+                mod.revoke_access(5555)
+                self.assertEqual(mod.get_remaining_seconds(5555), 0)
+                self.assertEqual(mod.shared_db.revoke_all_user_access(exclude_admins=True), 1)
+
+                dev_kb = mod.device_list_kb(
+                    [{"device_key": "FB1|d1", "device_uid": "DEV-1", "name": "WithNum", "phone": "9876543210", "online": True}],
+                    has_phone_only=True,
+                )
+                dev_cbs = [btn.callback_data for row in dev_kb.inline_keyboard for btn in row]
+                self.assertIn("toggle_phone_filter", dev_cbs)
 
                 mod.shared_db.upsert_channel(
                     chat_id="-100888777666",
@@ -214,8 +233,12 @@ class TestProductionReadiness(unittest.TestCase):
         styles_css = (frontend_dir / "styles.css").read_text(encoding="utf-8")
         self.assertIn("bot-key-form", index_html)
         self.assertIn("screen-admin", index_html)
+        self.assertIn("btn-filter-has-phone", index_html)
         self.assertIn("<svg", app_js)
         self.assertIn("prefers-reduced-motion", styles_css)
+        self.assertIn("overflow-x: clip", styles_css)
+        self.assertIn(":focus-visible", styles_css)
+        self.assertNotIn("transition: all", styles_css)
 
     def test_database_persistence_across_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -969,6 +992,78 @@ class TestUpgradedFeaturesAPI(AioHTTPTestCase):
 
         del_ch = await self.client.delete(f"/api/admin/channels/{priv_ch_id}", headers=adm_hdr)
         self.assertEqual(del_ch.status, 200)
+
+        # Static luxury banner artwork assets served cleanly
+        for asset in ("welcome-banner.jpg", "devices-banner.jpg", "login-hero.png", "admin-banner.png"):
+            ares = await self.client.get(f"/assets/{asset}")
+            self.assertEqual(ares.status, 200, f"Asset /assets/{asset} failed to load")
+
+        # User issues desktop one-time key via /api/auth/issue-key (channel @kohli_public_ch blocks until cleared)
+        issued_desktop = await self.client.post("/api/auth/issue-key", headers=user_hdr)
+        self.assertEqual(issued_desktop.status, 200)
+        desktop_key = (await issued_desktop.json())["login_key"]["key"]
+        self.assertTrue(desktop_key.startswith("KOT-"))
+        self.assertEqual((await self.client.post("/api/auth/bot-key", json={"key": desktop_key})).status, 403)
+
+        # Remove remaining public channel -> fresh desktop key login succeeds
+        adm_chs_left = await (await self.client.get("/api/admin/channels", headers=adm_hdr)).json()
+        for ch_left in adm_chs_left["channels"]:
+            await self.client.delete(f"/api/admin/channels/{ch_left['id']}", headers=adm_hdr)
+        issued_desktop2 = await self.client.post("/api/auth/issue-key", headers=user_hdr)
+        desktop_key2 = (await issued_desktop2.json())["login_key"]["key"]
+        self.assertEqual((await self.client.post("/api/auth/bot-key", json={"key": desktop_key2})).status, 200)
+
+        # Admin broadcast announcement visible in user notifications
+        bc_bad = await self.client.post("/api/admin/broadcast", headers=user_hdr, json={"message": "Blocked"})
+        self.assertEqual(bc_bad.status, 403)
+        bc_ok = await self.client.post(
+            "/api/admin/broadcast",
+            headers=adm_hdr,
+            json={"title": "Upgrade Live", "message": "New panel features online", "category": "success"},
+        )
+        self.assertEqual(bc_ok.status, 201)
+        notifs_after_bc = await (await self.client.get("/api/notifications", headers=user_hdr)).json()
+        self.assertTrue(any(n["title"] == "Upgrade Live" for n in notifs_after_bc["notifications"]))
+
+        # Admin revoke gifted/active access (single user & all non-admins)
+        self.assertEqual((await self.client.post("/api/admin/revoke-access", headers=user_hdr, json={"target": "2002"})).status, 403)
+        rev_one = await self.client.post("/api/admin/revoke-access", headers=adm_hdr, json={"target": "2002"})
+        self.assertEqual(rev_one.status, 200)
+        self.assertEqual(self.db.get_user(2002)["access_expires_at"], 0.0)
+
+        await self.client.post("/api/admin/gift", headers=adm_hdr, json={"target": "2002", "hours": 6})
+        self.assertGreater(self.db.get_user(2002)["access_expires_at"], time.time())
+        rev_all = await self.client.post("/api/admin/revoke-access", headers=adm_hdr, json={"target": "all"})
+        self.assertEqual(rev_all.status, 200)
+        self.assertEqual((await rev_all.json())["revoked_count"], 1)
+        self.assertEqual(self.db.get_user(2002)["access_expires_at"], 0.0)
+
+        # Admin manual Firebase sync trigger (with mocked async refresh)
+        from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+        with _patch("backend.server.refresh_firebase_metadata", new=_AsyncMock(return_value={
+            "devices": {}, "online_count": 0, "raw_online_count": 0, "offline_count": 0, "per_fb": {}, "updated_at": "2026-12-06 19:20:00"
+        })):
+            fb_sync = await self.client.post("/api/admin/firebases/sync", headers=adm_hdr)
+            self.assertEqual(fb_sync.status, 200)
+            self.assertEqual((await fb_sync.json())["panels_count"], 1)
+
+        # Phone-only device filter (?has_phone=true and admin only_phone_devices toggle)
+        await self.client.post(
+            "/api/devices/enroll",
+            headers=user_hdr,
+            json={"device_id": "with-num-1", "panel_tag": "FB1", "name": "SIM Phone", "phone": "9876543210", "consent_granted": True},
+        )
+        all_devs_res = await (await self.client.get("/api/devices", headers=user_hdr)).json()
+        num_devs_res = await (await self.client.get("/api/devices?has_phone=true", headers=user_hdr)).json()
+        self.assertEqual(all_devs_res["total"], 2)  # hb-dev-1 + with-num-1
+        self.assertEqual(num_devs_res["total"], 1)
+        self.assertEqual(num_devs_res["devices"][0]["phone"], "9876543210")
+
+        # Enable global only_phone_devices -> default /api/devices returns only devices with phone
+        await self.client.put("/api/admin/config", headers=adm_hdr, json={"only_phone_devices": True})
+        def_num_res = await (await self.client.get("/api/devices", headers=user_hdr)).json()
+        self.assertEqual(def_num_res["total"], 1)
+        await self.client.put("/api/admin/config", headers=adm_hdr, json={"only_phone_devices": False})
 
 
 if __name__ == "__main__":

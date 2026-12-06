@@ -315,6 +315,17 @@ async def handle_auth_session(request: web.Request) -> web.Response:
     )
 
 
+async def handle_auth_issue_key(request: web.Request) -> web.Response:
+    """Issue a one-time short-lived desktop/browser login key for the signed-in user."""
+    ctx = _require_auth(request)
+    _enforce_rate_limit(request, f"issue_key:{ctx['user']['user_id']}", limit=10, window_seconds=60)
+    db: KohliDatabase = request.app[DB_KEY]
+    uid = int(ctx["user"]["user_id"])
+    issued = db.create_login_key(uid, ttl_seconds=600)
+    db.log_activity(user_id=uid, action="miniapp_issue_login_key", target="auth", source="miniapp")
+    return web.json_response({"ok": True, "login_key": issued})
+
+
 async def handle_auth_logout(request: web.Request) -> web.Response:
     db: KohliDatabase = request.app[DB_KEY]
     token = _extract_bearer_token(request)
@@ -446,6 +457,13 @@ async def handle_devices_list(request: web.Request) -> web.Response:
     sort_by = q.get("sort", "status")
     order = q.get("order", "desc")
     include_revoked = q.get("include_revoked", "false").lower() == "true"
+    has_phone_param = str(q.get("has_phone") or "").strip().lower()
+    only_phone_cfg = bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False))
+    has_phone_only = (
+        True if has_phone_param in {"1", "true", "yes"}
+        else False if has_phone_param in {"0", "false", "all"}
+        else only_phone_cfg
+    )
 
     devices = db.list_consented_devices(
         viewer_user_id=user["user_id"],
@@ -454,6 +472,7 @@ async def handle_devices_list(request: web.Request) -> web.Response:
         search=search,
         status=status,
         panel=panel,
+        has_phone_only=has_phone_only,
         sort_by=sort_by,
         order=order,
     )
@@ -471,6 +490,8 @@ async def handle_devices_list(request: web.Request) -> web.Response:
             "devices": devices,
             "total": len(devices),
             "panels": panels,
+            "has_phone_only": has_phone_only,
+            "only_phone_devices_default": only_phone_cfg,
             "pending_firebase_count": pending_firebase_count if user["is_admin"] else 0,
         }
     )
@@ -489,9 +510,13 @@ async def handle_device_candidates(request: web.Request) -> web.Response:
             include_revoked_for_admin=True,
         )
     }
+    only_phone_cfg = bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False))
+    has_phone_only = str(request.query.get("has_phone") or "").strip().lower() in {"1", "true", "yes"} or only_phone_cfg
     candidates = []
     for key, info in list(raw_devices.items())[:200]:
         if not isinstance(info, dict) or key in enrolled:
+            continue
+        if has_phone_only and not str(info.get("phone") or "").strip():
             continue
         raw = info.get("raw") or {}
         candidates.append(
@@ -697,32 +722,36 @@ async def handle_device_detail(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "device": device, "events": events})
 
 
+async def _perform_firebase_sync(db: KohliDatabase) -> Dict[str, Any]:
+    """Refresh all configured Firebase panels and sync telemetry for consented devices."""
+    firebases = db.get_bot_state("global_firebases", []) or []
+    cache = await refresh_firebase_metadata(firebases)
+    db.set_bot_state("global_device_cache", cache, mirror_filename="global_devices_cache.json")
+    updated_enrolled = db.sync_telemetry_for_enrolled(cache.get("devices") or {})
+    return {
+        "panels_count": len(firebases),
+        "updated_enrolled": updated_enrolled,
+        "pool_online": cache.get("raw_online_count", cache.get("online_count", 0)),
+        "pool_offline": cache.get("offline_count", 0),
+        "updated_at": cache.get("updated_at", ""),
+    }
+
+
 async def handle_devices_refresh(request: web.Request) -> web.Response:
     ctx = _require_auth(request)
     _enforce_rate_limit(request, f"refresh:{ctx['user']['user_id']}", limit=15, window_seconds=60)
     db: KohliDatabase = request.app[DB_KEY]
     user = ctx["user"]
 
-    firebases = db.get_bot_state("global_firebases", []) or []
-    cache = await refresh_firebase_metadata(firebases)
-    db.set_bot_state("global_device_cache", cache, mirror_filename="global_devices_cache.json")
-    updated_enrolled = db.sync_telemetry_for_enrolled(cache.get("devices") or {})
+    sync_res = await _perform_firebase_sync(db)
     db.log_activity(
         user_id=user["user_id"],
         action="devices_refresh",
-        target=f"{len(firebases)} panels",
-        details={"updated_enrolled": updated_enrolled, "pool_online": cache.get("online_count", 0)},
+        target=f"{sync_res['panels_count']} panels",
+        details={"updated_enrolled": sync_res["updated_enrolled"], "pool_online": sync_res["pool_online"]},
         source="miniapp",
     )
-    return web.json_response(
-        {
-            "ok": True,
-            "updated_enrolled": updated_enrolled,
-            "pool_online": cache.get("raw_online_count", cache.get("online_count", 0)),
-            "pool_offline": cache.get("offline_count", 0),
-            "updated_at": cache.get("updated_at", ""),
-        }
-    )
+    return web.json_response({"ok": True, **sync_res})
 
 
 async def handle_profile(request: web.Request) -> web.Response:
@@ -910,6 +939,7 @@ async def handle_admin_overview(request: web.Request) -> web.Response:
                 "webapp_url_configured": settings.is_https_webapp,
                 "maintenance_mode": bool((db.get_bot_state("maintenance_mode", {}) or {}).get("enabled", False)),
                 "captcha_enabled": bool((db.get_bot_state("captcha_enabled", {}) or {}).get("enabled", True)),
+                "only_phone_devices": bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False)),
                 "online_threshold_sec": int(
                     (db.get_bot_state("online_threshold_sec", {}) or {}).get("seconds", DEFAULT_ONLINE_THRESHOLD_SEC)
                 ),
@@ -1294,6 +1324,8 @@ async def handle_admin_config_put(request: web.Request) -> web.Response:
         db.set_bot_state("maintenance_mode", {"enabled": bool(body["maintenance_mode"])}, mirror_filename="maintenance_mode.json")
     if "captcha_enabled" in body:
         db.set_bot_state("captcha_enabled", {"enabled": bool(body["captcha_enabled"])}, mirror_filename="captcha_state.json")
+    if "only_phone_devices" in body:
+        db.set_bot_state("only_phone_devices", {"enabled": bool(body["only_phone_devices"])})
     if "online_threshold_sec" in body:
         sec = max(30, min(int(body["online_threshold_sec"]), 3600))
         db.set_bot_state("online_threshold_sec", {"seconds": sec})
@@ -1301,6 +1333,7 @@ async def handle_admin_config_put(request: web.Request) -> web.Response:
     cfg_out = {
         "maintenance_mode": bool((db.get_bot_state("maintenance_mode", {}) or {}).get("enabled", False)),
         "captcha_enabled": bool((db.get_bot_state("captcha_enabled", {}) or {}).get("enabled", True)),
+        "only_phone_devices": bool((db.get_bot_state("only_phone_devices", {}) or {}).get("enabled", False)),
         "online_threshold_sec": int(
             (db.get_bot_state("online_threshold_sec", {}) or {}).get("seconds", DEFAULT_ONLINE_THRESHOLD_SEC)
         ),
@@ -1376,6 +1409,99 @@ async def handle_admin_gift(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "gifted_count": 1, "user_id": target_uid, "access_expires_at": updated["access_expires_at"]})
 
 
+async def handle_admin_revoke_access(request: web.Request) -> web.Response:
+    """Admin endpoint to revoke gifted or referral access from one user or all non-admin users."""
+    ctx = _require_admin(request)
+    db: KohliDatabase = request.app[DB_KEY]
+    admin_uid = ctx["user"]["user_id"]
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _json_error(400, "INVALID_JSON", "Invalid JSON payload.")
+
+    target = str((body or {}).get("target") or "").strip()
+    if not target:
+        return _json_error(422, "VALIDATION_ERROR", "Target ('all' or numeric Telegram user ID) is required.")
+
+    if target.lower() == "all":
+        revoked_count = db.revoke_all_user_access(exclude_admins=True)
+        db.create_notification(
+            user_id=None,
+            title="Panel Access Updated",
+            message="Administrator cleared active temporary access windows.",
+            category="warning",
+        )
+        db.log_audit(
+            actor_user_id=admin_uid,
+            action="admin_revoke_all_access",
+            target=f"{revoked_count} users",
+            source="miniapp",
+        )
+        return web.json_response({"ok": True, "revoked_count": revoked_count})
+
+    try:
+        target_uid = int(target)
+    except ValueError:
+        return _json_error(422, "VALIDATION_ERROR", "Target must be 'all' or a numeric Telegram user ID.")
+
+    updated = db.revoke_user_access(target_uid)
+    if not updated:
+        return _json_error(404, "USER_NOT_FOUND", "Target user was not found.")
+    db.create_notification(
+        user_id=target_uid,
+        title="Access Revoked",
+        message="Your temporary/gifted access time was removed by Admin.",
+        category="warning",
+    )
+    db.log_activity(user_id=target_uid, action="admin_access_revoked", target=str(target_uid), source="miniapp")
+    db.log_audit(actor_user_id=admin_uid, action="admin_revoke_access", target=str(target_uid), source="miniapp")
+    return web.json_response({"ok": True, "revoked_count": 1, "user_id": target_uid, "access_expires_at": 0.0})
+
+
+async def handle_admin_firebases_sync(request: web.Request) -> web.Response:
+    """Admin endpoint to immediately pull and refresh Firebase hardware metadata."""
+    ctx = _require_admin(request)
+    db: KohliDatabase = request.app[DB_KEY]
+    sync_res = await _perform_firebase_sync(db)
+    db.log_audit(
+        actor_user_id=ctx["user"]["user_id"],
+        action="admin_firebases_sync",
+        target=f"{sync_res['panels_count']} panels",
+        details=sync_res,
+        source="miniapp",
+    )
+    return web.json_response({"ok": True, **sync_res})
+
+
+async def handle_admin_broadcast(request: web.Request) -> web.Response:
+    """Admin endpoint to post a global in-app announcement notification."""
+    ctx = _require_admin(request)
+    db: KohliDatabase = request.app[DB_KEY]
+    try:
+        body = await request.json()
+    except Exception:
+        return _json_error(400, "INVALID_JSON", "Invalid JSON payload.")
+
+    title = str((body or {}).get("title") or "System Announcement").strip()[:80]
+    message = str((body or {}).get("message") or "").strip()[:500]
+    category = str((body or {}).get("category") or "info").strip().lower()
+    if category not in ("info", "success", "warning", "danger"):
+        category = "info"
+    if not message:
+        return _json_error(422, "VALIDATION_ERROR", "Announcement message is required.")
+
+    notif = db.create_notification(user_id=None, title=title, message=message, category=category)
+    db.log_audit(
+        actor_user_id=ctx["user"]["user_id"],
+        action="admin_broadcast_notification",
+        target=title,
+        details={"category": category},
+        source="miniapp",
+    )
+    return web.json_response({"ok": True, "notification": notif}, status=201)
+
+
 def create_app(
     *,
     settings: Optional[Settings] = None,
@@ -1406,6 +1532,7 @@ def create_app(
     app.router.add_get("/api/health", handle_health)
     app.router.add_post("/api/auth/telegram", handle_auth_telegram)
     app.router.add_post("/api/auth/bot-key", handle_auth_bot_key)
+    app.router.add_post("/api/auth/issue-key", handle_auth_issue_key)
     app.router.add_get("/api/auth/session", handle_auth_session)
     app.router.add_post("/api/auth/logout", handle_auth_logout)
 
@@ -1432,6 +1559,8 @@ def create_app(
     app.router.add_get("/api/admin/users", handle_admin_users)
     app.router.add_patch("/api/admin/users/{user_id}/role", handle_admin_user_role)
     app.router.add_post("/api/admin/gift", handle_admin_gift)
+    app.router.add_post("/api/admin/revoke-access", handle_admin_revoke_access)
+    app.router.add_post("/api/admin/broadcast", handle_admin_broadcast)
     app.router.add_get("/api/admin/devices", handle_admin_devices)
     app.router.add_post("/api/admin/devices/approve-firebase", handle_admin_approve_firebase_devices)
     app.router.add_delete("/api/admin/devices/{device_key}", handle_admin_delete_device)
@@ -1442,6 +1571,7 @@ def create_app(
     app.router.add_delete("/api/admin/channels/{channel_id}", handle_admin_channel_delete)
     app.router.add_get("/api/admin/firebases", handle_admin_firebases_list)
     app.router.add_post("/api/admin/firebases", handle_admin_firebases_add)
+    app.router.add_post("/api/admin/firebases/sync", handle_admin_firebases_sync)
     app.router.add_delete("/api/admin/firebases/{idx}", handle_admin_firebases_delete)
     app.router.add_get("/api/admin/audit-logs", handle_admin_audit_logs)
     app.router.add_put("/api/admin/config", handle_admin_config_put)

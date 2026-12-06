@@ -67,9 +67,26 @@
       <section id="screen-login" class="screen">
         <div class="login-wrap">
           <div class="surface card login-card">
-            <div class="logo-ring" id="login-logo-icon"></div>
-            <h1>KOHLI OTP PANEL</h1>
-            <p class="muted">Sign in automatically via Telegram Mini App or enter a one-time login key generated from the Telegram bot.</p>
+            <div class="login-topbar">
+              <div class="login-brand">
+                <div class="logo-ring" id="login-logo-icon"></div>
+                <span class="login-brand-name">KOHLI OTP PANEL</span>
+              </div>
+              <span class="status-pill-dot">
+                <span class="dot on"></span>
+                <span id="login-health-pill">Checking gateway...</span>
+              </span>
+            </div>
+
+            <div class="login-heading">
+              <h1>Sign in to console</h1>
+              <p class="muted small">Enter your one-time bot login key or authenticate inside Telegram.</p>
+            </div>
+
+            <div class="login-mode-tabs" id="login-mode-tabs">
+              <button class="chip active" data-authmode="key" type="button">Bot Login Key</button>
+              <button class="chip" data-authmode="telegram" type="button">Telegram Mini App</button>
+            </div>
 
             <div id="auth-status-box" class="status-box">
               <div class="spinner"></div>
@@ -78,16 +95,21 @@
             <div id="auth-channels-box" class="channels-box hidden"></div>
 
             <form id="bot-key-form" class="form-stack text-left">
-              <label class="label" for="bot-key-input">Bot Login Key (from /loginkey in bot)</label>
+              <label class="label" for="bot-key-input">One-Time Bot Key (from /loginkey in bot)</label>
               <div class="copy-row">
                 <input id="bot-key-input" class="input mono" placeholder="KOT-XXXX-XXXX-XXXX" autocomplete="off" />
                 <button id="btn-bot-key-login" class="btn btn-primary btn-sm" type="submit">Verify Key</button>
               </div>
             </form>
 
-            <div class="btn-stack">
-              <button id="btn-auth-telegram" class="btn btn-primary" type="button">Authenticate with Telegram</button>
-              <button id="btn-auth-health" class="btn btn-ghost" type="button">Check Backend Health</button>
+            <div class="btn-stack" id="login-telegram-actions">
+              <button id="btn-auth-telegram" class="btn btn-primary hidden" type="button">Authenticate with Telegram</button>
+              <button id="btn-auth-health" class="btn btn-ghost btn-sm" type="button">Check Backend Health</button>
+            </div>
+
+            <div class="login-footer-row">
+              <span>HMAC-SHA256 Session</span>
+              <span>Consent-Only Telemetry</span>
             </div>
           </div>
         </div>
@@ -98,7 +120,10 @@
         <div class="hero-card surface">
           <div class="hero-top">
             <div>
-              <span class="pill" id="dash-role-pill">MEMBER</span>
+              <div class="pill-row">
+                <span class="pill" id="dash-role-pill">MEMBER</span>
+                <span class="pill pill-live" id="dash-countdown-pill">SYNCED</span>
+              </div>
               <h2 id="dash-greeting">Welcome</h2>
               <p class="muted" id="dash-access-line">Loading access status...</p>
             </div>
@@ -196,10 +221,14 @@
 
       <!-- 4. DEVICE MANAGEMENT -->
       <section id="screen-devices" class="screen hidden">
-        <div class="card-head section-head">
-          <h2>Devices</h2>
+        <div class="section-bar surface">
+          <div>
+            <h2>Devices</h2>
+            <p class="muted small"><span id="devices-online-pill">0 online</span> &middot; Consent-verified hardware telemetry</p>
+          </div>
           <div class="btn-row">
             <button id="btn-open-enroll" class="btn btn-primary btn-sm" type="button">Enroll Device</button>
+            <button id="btn-export-devices" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
             <button id="btn-devices-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
           </div>
         </div>
@@ -220,6 +249,7 @@
               <button class="chip" data-status="online" type="button">Online</button>
               <button class="chip" data-status="offline" type="button">Offline</button>
             </div>
+            <button class="chip" id="btn-filter-has-phone" type="button">With Number Only</button>
             <select id="device-panel-filter" class="select">
               <option value="all">All Panels</option>
             </select>
@@ -326,11 +356,13 @@
 
       <!-- 6. USER PROFILE -->
       <section id="screen-profile" class="screen hidden">
-        <div class="surface card profile-hero">
-          <div id="profile-avatar" class="avatar-lg">K</div>
-          <h2 id="profile-name">User</h2>
-          <p class="muted" id="profile-username">@user</p>
-          <span class="pill" id="profile-role">USER</span>
+        <div class="surface card profile-hero profile-cover">
+          <div class="profile-hero-inner">
+            <div id="profile-avatar" class="avatar-lg">K</div>
+            <h2 id="profile-name">User</h2>
+            <p class="muted" id="profile-username">@user</p>
+            <span class="pill" id="profile-role">USER</span>
+          </div>
         </div>
         <div class="surface card">
           <h3>Account & Access</h3>
@@ -338,6 +370,17 @@
             <div><span class="muted">Telegram ID</span><strong class="mono" id="profile-id">—</strong></div>
             <div><span class="muted">Access Status</span><strong id="profile-access">—</strong></div>
             <div><span class="muted">Total Referrals</span><strong id="profile-referrals">0</strong></div>
+          </div>
+        </div>
+        <div class="surface card form-stack">
+          <div class="card-head" style="margin-bottom:0">
+            <h3>Desktop / External Login Key</h3>
+            <button id="btn-issue-login-key" class="btn btn-primary btn-sm" type="button">Generate Key</button>
+          </div>
+          <p class="muted small" style="margin:0">Mint a single-use 10-minute key to sign into KOHLI OTP PANEL from another browser.</p>
+          <div id="profile-key-wrap" class="copy-row hidden">
+            <input id="profile-issued-key" class="input mono" readonly />
+            <button id="btn-copy-issued-key" class="btn btn-ghost btn-sm" type="button">Copy</button>
           </div>
         </div>
         <div class="surface card">
@@ -430,9 +473,12 @@
 
       <!-- 10. ADMIN PANEL -->
       <section id="screen-admin" class="screen hidden">
-        <div class="card-head section-head">
-          <h2>Admin Panel</h2>
-          <button id="btn-admin-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+        <div class="section-bar surface">
+          <div>
+            <h2>System Administration</h2>
+            <p class="muted small">Users, access grants, Firebase consent queues, channels &amp; audit logs.</p>
+          </div>
+          <button id="btn-admin-refresh" class="btn btn-primary btn-sm" type="button">Refresh</button>
         </div>
 
         <div class="chip-group scrollable-chips" id="admin-tabs">
@@ -467,24 +513,53 @@
               <span>Captcha Verification</span>
               <input id="adm-captcha" type="checkbox" />
             </label>
+            <label class="toggle-row">
+              <span>Show Only Devices With Phone Number</span>
+              <input id="adm-only-phone" type="checkbox" />
+            </label>
             <div>
               <label class="label" for="adm-threshold">Online Heartbeat Threshold (seconds)</label>
               <input id="adm-threshold" class="input" type="number" min="30" max="3600" value="180" />
             </div>
             <button class="btn btn-primary" type="submit">Save System Configuration</button>
           </form>
+
+          <form id="adm-broadcast-form" class="surface card form-stack">
+            <h3>Global In-App Announcement</h3>
+            <div class="two-col">
+              <input id="adm-bc-title" class="input" placeholder="Announcement Title" required />
+              <select id="adm-bc-category" class="select">
+                <option value="info">Info</option>
+                <option value="success">Success</option>
+                <option value="warning">Warning</option>
+              </select>
+            </div>
+            <input id="adm-bc-message" class="input" placeholder="Message visible in user Notifications feed..." required />
+            <button class="btn btn-ghost btn-sm" type="submit">Publish Announcement</button>
+          </form>
         </div>
 
         <!-- Admin Tab: Users & Roles -->
         <div id="admintab-users" class="admin-tab-pane form-stack hidden">
-          <form id="gift-form" class="surface card form-stack">
-            <h3>Gift Access Time</h3>
-            <div class="two-col">
-              <input id="gift-target" class="input" placeholder="Telegram ID or 'all'" required />
-              <input id="gift-hours" class="input" type="number" step="0.5" min="0.5" max="8760" placeholder="Hours (e.g. 5)" required />
-            </div>
-            <button class="btn btn-primary btn-sm" type="submit">Send Access Gift</button>
-          </form>
+          <div class="two-col-wide">
+            <form id="gift-form" class="surface card form-stack">
+              <h3>Gift Access Time</h3>
+              <div class="two-col">
+                <input id="gift-target" class="input" placeholder="Telegram ID or 'all'" required />
+                <input id="gift-hours" class="input" type="number" step="0.5" min="0.5" max="8760" placeholder="Hours (e.g. 5)" required />
+              </div>
+              <button class="btn btn-primary btn-sm" type="submit">Send Access Gift</button>
+            </form>
+
+            <form id="revoke-form" class="surface card form-stack">
+              <h3>Revoke Gifted / Active Access</h3>
+              <div class="copy-row">
+                <input id="revoke-target" class="input" placeholder="Telegram ID or 'all'" required />
+                <button class="btn btn-danger btn-sm" type="submit">Revoke Access</button>
+              </div>
+              <p class="muted small" style="margin:0">Use <code>all</code> to clear temporary access for all non-admin users.</p>
+            </form>
+          </div>
           <div class="surface card">
             <h3>Registered Users & Roles</h3>
             <div id="adm-users-list" class="list-stack"></div>
@@ -503,6 +578,7 @@
           <div class="surface card">
             <div class="card-head">
               <h3>Connected Firebase Panels</h3>
+              <button id="btn-adm-sync-fb" class="btn btn-ghost btn-sm" type="button">Sync Panels Now</button>
             </div>
             <div id="adm-firebases-list" class="list-stack"></div>
           </div>

@@ -60,6 +60,7 @@
     currentAdminTab: "overview",
     historyStack: [],
     selectedDeviceKey: "",
+    lastDevices: [],
     settings: {
       notifications_enabled: true,
       auto_refresh_sec: 30,
@@ -71,6 +72,7 @@
       search: "",
       status: "all",
       panel: "all",
+      hasPhone: null,
       sort: "status",
       order: "desc",
     },
@@ -353,6 +355,7 @@
       state.user = data.user;
       updateRoleVisibility();
       $("dash-role-pill").textContent = data.user.is_admin ? "ADMIN" : "MEMBER";
+      $("dash-countdown-pill").textContent = String(data.user.remaining_label || "ACTIVE").toUpperCase();
       $("dash-greeting").textContent = `Welcome, ${data.user.first_name || "User"}`;
       $("dash-access-line").textContent = `Access: ${data.user.remaining_label} | Referrals: ${data.user.referral_count}`;
       $("dash-consented-total").textContent = data.stats.consented_total;
@@ -429,7 +432,19 @@
         sort: state.deviceFilter.sort,
         order: state.deviceFilter.order,
       });
+      if (state.deviceFilter.hasPhone !== null) {
+        params.set("has_phone", state.deviceFilter.hasPhone ? "true" : "false");
+      }
       const data = await api(`/api/devices?${params.toString()}`);
+
+      const hpBtn = $("btn-filter-has-phone");
+      if (hpBtn) {
+        const isOnlyPhone = Boolean(data.has_phone_only);
+        if (state.deviceFilter.hasPhone === null) {
+          state.deviceFilter.hasPhone = isOnlyPhone;
+        }
+        hpBtn.classList.toggle("active", Boolean(state.deviceFilter.hasPhone));
+      }
 
       const pendingCount = Number(data.pending_firebase_count || 0);
       const banner = $("pending-firebase-banner");
@@ -452,6 +467,11 @@
 
       const listEl = $("device-list");
       const devices = data.devices || [];
+      state.lastDevices = devices;
+      const onlineTotal = devices.filter((d) => Boolean(d.online)).length;
+      if ($("devices-online-pill")) {
+        $("devices-online-pill").textContent = `${onlineTotal} / ${devices.length} ONLINE`;
+      }
       if (!devices.length) {
         listEl.innerHTML = `<div class="surface card muted small">No consent-enrolled devices match this filter. Enroll a device or approve discovered Firebase devices in Admin Panel.</div>`;
         return;
@@ -471,6 +491,7 @@
             </div>
             <div class="device-meta">
               <span class="meta-item mono">${escapeHtml(d.device_uid)}</span>
+              ${d.phone ? `<span class="meta-item mono">${escapeHtml(d.phone)}</span>` : ""}
               <span class="meta-item">${svgIcon("server", 13)} ${escapeHtml(d.panel_tag || "LOCAL")}</span>
               <span class="meta-item">${svgIcon("battery", 13)} ${escapeHtml(d.battery)}</span>
               <span class="meta-item">${svgIcon("signal", 13)} ${escapeHtml(d.network)}</span>
@@ -792,6 +813,7 @@
         $("adm-channels-total").textContent = ov.channels_count;
         $("adm-maintenance").checked = Boolean(sys.maintenance_mode);
         $("adm-captcha").checked = Boolean(sys.captcha_enabled);
+        if ($("adm-only-phone")) $("adm-only-phone").checked = Boolean(sys.only_phone_devices);
         $("adm-threshold").value = sys.online_threshold_sec || 180;
         $("adm-health-kv").innerHTML = `
           <div><span class="muted">Database</span><strong class="${sys.db_ok ? "text-green" : "text-red"}">${escapeHtml(sys.db_backend)} (${sys.db_ok ? "Healthy" : "Error"})</strong></div>
@@ -804,14 +826,43 @@
         const res = await api("/api/admin/users");
         const users = res.users || [];
         $("adm-users-list").innerHTML = users.map((u) => `
-          <div class="list-item">
+          <div class="list-item" style="flex-wrap:wrap;gap:8px;">
             <div>
               <strong>${escapeHtml(u.first_name)} ${u.username ? `(@${escapeHtml(u.username)})` : ""}</strong>
-              <div class="small muted mono">ID ${u.user_id} | Role: ${escapeHtml(u.role)} | Access: ${escapeHtml(u.remaining_label)}</div>
+              <span class="pill" style="margin-left:6px">${u.has_access ? "ACTIVE" : "EXPIRED"}</span>
+              <div class="small muted mono">ID ${u.user_id} | Role: ${escapeHtml(u.role)} | Access: ${escapeHtml(u.remaining_label)} | Refs: ${u.referral_count || 0}</div>
             </div>
-            ${u.is_root_admin ? `<span class="pill">ROOT</span>` : `<button class="btn btn-ghost btn-sm toggle-role-btn" data-uid="${u.user_id}" data-next="${u.is_admin ? "user" : "admin"}" type="button">${u.is_admin ? "Demote" : "Make Admin"}</button>`}
+            <div class="btn-row">
+              <button class="btn btn-ghost btn-sm quick-gift-btn" data-uid="${u.user_id}" type="button">+24h</button>
+              <button class="btn btn-danger btn-sm quick-revoke-btn" data-uid="${u.user_id}" type="button">Revoke</button>
+              ${u.is_root_admin ? `<span class="pill">ROOT</span>` : `<button class="btn btn-ghost btn-sm toggle-role-btn" data-uid="${u.user_id}" data-next="${u.is_admin ? "user" : "admin"}" type="button">${u.is_admin ? "Demote" : "Make Admin"}</button>`}
+            </div>
           </div>
         `).join("") || `<div class="muted small">No users yet.</div>`;
+        $("adm-users-list").querySelectorAll(".quick-gift-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api("/api/admin/gift", {
+                method: "POST",
+                body: JSON.stringify({ target: btn.dataset.uid, hours: 24 }),
+              });
+              showToast(`Gifted +24h to ${btn.dataset.uid}`);
+              loadAdminTab("users");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        $("adm-users-list").querySelectorAll(".quick-revoke-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api("/api/admin/revoke-access", {
+                method: "POST",
+                body: JSON.stringify({ target: btn.dataset.uid }),
+              });
+              showToast(`Revoked access for ${btn.dataset.uid}`);
+              loadAdminTab("users");
+            } catch (err) { showToast(err.message); }
+          };
+        });
         $("adm-users-list").querySelectorAll(".toggle-role-btn").forEach((btn) => {
           btn.onclick = async () => {
             try {
@@ -1021,8 +1072,79 @@
       btn.addEventListener("click", () => navigate(btn.dataset.nav));
     });
 
+    function setAuthMode(mode) {
+      document.querySelectorAll("#login-mode-tabs .chip").forEach((c) => {
+        c.classList.toggle("active", c.dataset.authmode === mode);
+      });
+      const isKey = mode === "key";
+      $("bot-key-form").classList.toggle("hidden", !isKey);
+      $("btn-auth-telegram").classList.toggle("hidden", isKey);
+      if (isKey) {
+        $("bot-key-input").focus();
+      }
+    }
+
     $("bot-key-form").onsubmit = authenticateBotKey;
     $("btn-auth-telegram").onclick = authenticateTelegram;
+    document.querySelectorAll("#login-mode-tabs .chip").forEach((chip) => {
+      chip.addEventListener("click", () => setAuthMode(chip.dataset.authmode));
+    });
+    if (tg && tg.initData) {
+      setAuthMode("telegram");
+    }
+    if ($("btn-export-devices")) {
+      $("btn-export-devices").onclick = () => {
+        const list = state.lastDevices || [];
+        if (!list.length) {
+          showToast("No consented devices to export");
+          return;
+        }
+        const rows = [["device_uid", "name", "panel_tag", "online", "battery", "network", "status_source", "last_seen"]];
+        list.forEach((d) => {
+          rows.push([
+            d.device_uid || "",
+            String(d.name || "").replace(/"/g, '""'),
+            d.panel_tag || "",
+            d.online ? "ONLINE" : "OFFLINE",
+            d.battery || "",
+            d.network || "",
+            d.status_source || "",
+            d.last_seen || "",
+          ]);
+        });
+        const csv = rows.map((r) => r.map((c) => `"${c}"`).join(",")).join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "kohli-consented-devices.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("Exported consented devices CSV");
+      };
+    }
+    if ($("btn-issue-login-key")) {
+      $("btn-issue-login-key").onclick = async () => {
+        try {
+          const res = await api("/api/auth/issue-key", { method: "POST" });
+          $("profile-issued-key").value = res.login_key.key;
+          $("profile-key-wrap").classList.remove("hidden");
+          showToast("One-time login key generated (10m)");
+        } catch (err) { showToast(err.message); }
+      };
+    }
+    if ($("btn-copy-issued-key")) {
+      $("btn-copy-issued-key").onclick = async () => {
+        const val = $("profile-issued-key").value;
+        if (!val) return;
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast("Login key copied");
+        } catch (_) {
+          $("profile-issued-key").select();
+        }
+      };
+    }
     $("btn-auth-health").onclick = async () => {
       try {
         const res = await api("/api/health");
@@ -1066,6 +1188,12 @@
         loadDevices();
       });
     });
+    if ($("btn-filter-has-phone")) {
+      $("btn-filter-has-phone").addEventListener("click", () => {
+        state.deviceFilter.hasPhone = !Boolean(state.deviceFilter.hasPhone);
+        loadDevices();
+      });
+    }
 
     $("btn-open-enroll").onclick = openEnrollModal;
     $("btn-close-enroll").onclick = () => $("enroll-modal").classList.add("hidden");
@@ -1121,6 +1249,7 @@
           body: JSON.stringify({
             maintenance_mode: $("adm-maintenance").checked,
             captcha_enabled: $("adm-captcha").checked,
+            only_phone_devices: $("adm-only-phone") ? $("adm-only-phone").checked : false,
             online_threshold_sec: Number($("adm-threshold").value) || 180,
           }),
         });
@@ -1139,8 +1268,49 @@
         });
         showToast(`Gifted +${res.hours}h to ${res.gifted_count} user(s)`);
         $("gift-form").reset();
+        loadAdminTab("users");
       } catch (err) { showToast(err.message); }
     };
+    if ($("revoke-form")) {
+      $("revoke-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const res = await api("/api/admin/revoke-access", {
+            method: "POST",
+            body: JSON.stringify({ target: $("revoke-target").value.trim() }),
+          });
+          showToast(`Revoked access for ${res.revoked_count} user(s)`);
+          $("revoke-form").reset();
+          loadAdminTab("users");
+        } catch (err) { showToast(err.message); }
+      };
+    }
+    if ($("adm-broadcast-form")) {
+      $("adm-broadcast-form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/admin/broadcast", {
+            method: "POST",
+            body: JSON.stringify({
+              title: $("adm-bc-title").value.trim(),
+              category: $("adm-bc-category").value,
+              message: $("adm-bc-message").value.trim(),
+            }),
+          });
+          $("adm-broadcast-form").reset();
+          showToast("Announcement published");
+        } catch (err) { showToast(err.message); }
+      };
+    }
+    if ($("btn-adm-sync-fb")) {
+      $("btn-adm-sync-fb").onclick = async () => {
+        try {
+          const res = await api("/api/admin/firebases/sync", { method: "POST" });
+          showToast(`Synced ${res.panels_count} panel(s): ${res.pool_online} online`);
+          loadAdminTab("devices");
+        } catch (err) { showToast(err.message); }
+      };
+    }
     $("adm-firebase-form").onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -1197,9 +1367,21 @@
     };
   }
 
+  async function probeLoginHealth() {
+    const badge = $("login-health-pill");
+    if (!badge) return;
+    try {
+      const res = await api("/api/health");
+      badge.textContent = `${String(res.db_backend || "DB").toUpperCase()} Ready`;
+    } catch (_) {
+      badge.textContent = "Offline";
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     hydrateIcons();
     bindEvents();
+    probeLoginHealth();
     checkExistingSession();
   });
 })();
