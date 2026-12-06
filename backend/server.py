@@ -325,14 +325,32 @@ async def handle_auth_session(request: web.Request) -> web.Response:
 
 
 async def handle_auth_issue_key(request: web.Request) -> web.Response:
-    """Issue a one-time short-lived desktop/browser login key for the signed-in user."""
-    ctx = _require_auth(request)
-    _enforce_rate_limit(request, f"issue_key:{ctx['user']['user_id']}", limit=10, window_seconds=60)
+    """Admin-only endpoint to issue a one-time short-lived Mini App login key."""
+    ctx = _require_admin(request)
+    _enforce_rate_limit(request, f"issue_key:{ctx['user']['user_id']}", limit=20, window_seconds=60)
     db: KohliDatabase = request.app[DB_KEY]
-    uid = int(ctx["user"]["user_id"])
-    issued = db.create_login_key(uid, ttl_seconds=600)
-    db.log_activity(user_id=uid, action="miniapp_issue_login_key", target="auth", source="miniapp")
-    return web.json_response({"ok": True, "login_key": issued})
+    admin_uid = int(ctx["user"]["user_id"])
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    raw_target = (body or {}).get("user_id")
+    if raw_target is None or str(raw_target).strip() == "":
+        target_uid = admin_uid
+    else:
+        try:
+            target_uid = int(raw_target)
+        except (TypeError, ValueError):
+            return _json_error(422, "VALIDATION_ERROR", "Valid numeric user_id is required.")
+        if db.get_user(target_uid) is None:
+            db.upsert_user(target_uid)
+
+    issued = db.create_login_key(target_uid, ttl_seconds=600)
+    db.log_activity(user_id=admin_uid, action="admin_issue_login_key", target=str(target_uid), source="miniapp")
+    db.log_audit(actor_user_id=admin_uid, action="admin_issue_login_key", target=str(target_uid), source="miniapp")
+    return web.json_response({"ok": True, "login_key": issued, "target_user_id": target_uid})
 
 
 async def handle_auth_logout(request: web.Request) -> web.Response:

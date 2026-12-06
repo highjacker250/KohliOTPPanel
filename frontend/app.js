@@ -154,6 +154,181 @@
     $("drawer-admin-btn").classList.toggle("hidden", !isAdmin);
     $("bnav-admin-btn").classList.toggle("hidden", !isAdmin);
     $("dash-admin-shortcut").classList.toggle("hidden", !isAdmin);
+    document.querySelectorAll(".admin-only-block").forEach((el) => {
+      el.classList.toggle("hidden", !isAdmin);
+    });
+  }
+
+  const THEMES = new Set([
+    "obsidian-violet",
+    "anime-sakura",
+    "cyber-emerald",
+    "crimson-mecha",
+    "solar-gold",
+    "arctic-cyan",
+  ]);
+  const THEME_STORAGE_KEY = "kohli_otp_theme";
+
+  function applyTheme(themeId) {
+    const chosen = THEMES.has(themeId) ? themeId : "obsidian-violet";
+    state.currentTheme = chosen;
+    document.documentElement.setAttribute("data-theme", chosen);
+    try { localStorage.setItem(THEME_STORAGE_KEY, chosen); } catch (_) {}
+    if ($("theme-switcher-top")) $("theme-switcher-top").value = chosen;
+    if ($("theme-switcher-login")) $("theme-switcher-login").value = chosen;
+    if ($("active-theme-pill")) $("active-theme-pill").textContent = chosen.replace("-", " ").toUpperCase();
+    document.querySelectorAll("#theme-gallery .theme-card").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.settheme === chosen);
+    });
+  }
+
+  function startFxCanvas() {
+    const canvas = $("fx-stage");
+    if (!canvas) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let w = 0;
+    let h = 0;
+    const particles = Array.from({ length: 38 }, (_, idx) => ({
+      x: Math.random(),
+      y: Math.random(),
+      z: 0.25 + Math.random() * 0.9,
+      vx: (Math.random() - 0.5) * 0.0007,
+      vy: 0.0005 + Math.random() * 0.0014,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.03,
+      seed: idx,
+    }));
+    const columns = Array.from({ length: 24 }, (_, i) => ({
+      x: (i + 0.5) / 24,
+      y: Math.random(),
+      speed: 0.002 + Math.random() * 0.003,
+    }));
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = Math.max(1, Math.floor(w * dpr));
+      canvas.height = Math.max(1, Math.floor(h * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    let tick = 0;
+    function frame() {
+      requestAnimationFrame(frame);
+      if (document.hidden || w <= 0 || h <= 0) return;
+      tick += 0.016;
+      ctx.clearRect(0, 0, w, h);
+      const theme = state.currentTheme || "obsidian-violet";
+
+      if (theme === "anime-sakura") {
+        for (const p of particles) {
+          p.x = (p.x + p.vx + Math.sin(tick * 1.3 + p.seed) * 0.0004 + 1) % 1;
+          p.y = (p.y + p.vy) % 1;
+          p.rot += p.vrot;
+          const px = p.x * w;
+          const py = p.y * h;
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.seed % 3 === 0 ? "rgba(196, 181, 253, 0.34)" : "rgba(244, 114, 182, 0.44)";
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 5.2 * p.z, 2.7 * p.z, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        return;
+      }
+
+      if (theme === "cyber-emerald") {
+        ctx.font = "11px JetBrains Mono, monospace";
+        for (const c of columns) {
+          c.y = (c.y + c.speed) % 1.1;
+          const cx = c.x * w;
+          const cy = c.y * h;
+          ctx.fillStyle = "rgba(52, 211, 153, 0.22)";
+          ctx.fillText((Math.floor(tick * 8 + c.x * 100) % 16).toString(16).toUpperCase(), cx, cy);
+          ctx.fillStyle = "rgba(16, 185, 129, 0.09)";
+          ctx.fillRect(cx + 3, cy - 36, 1, 28);
+        }
+        return;
+      }
+
+      if (theme === "crimson-mecha") {
+        const rx = w * 0.5;
+        const ry = h * 0.45;
+        ctx.strokeStyle = "rgba(244, 63, 94, 0.16)";
+        ctx.lineWidth = 1;
+        for (let i = 1; i <= 3; i += 1) {
+          ctx.beginPath();
+          ctx.arc(rx, ry, i * Math.min(w, h) * 0.16, tick * (i % 2 ? 0.5 : -0.35), tick * (i % 2 ? 0.5 : -0.35) + Math.PI * 1.25);
+          ctx.stroke();
+        }
+        return;
+      }
+
+      // 3D Horizon Perspective + Orbital Node Mesh (obsidian-violet, arctic-cyan, solar-gold)
+      const strokeRgb =
+        theme === "arctic-cyan" ? "56, 189, 248" :
+        theme === "solar-gold" ? "245, 158, 11" :
+        "167, 139, 250";
+      const horizonY = h * 0.62;
+      ctx.strokeStyle = `rgba(${strokeRgb}, 0.11)`;
+      ctx.lineWidth = 1;
+      for (let i = -5; i <= 5; i += 1) {
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5 + i * 28, horizonY);
+        ctx.lineTo(w * 0.5 + i * 190, h + 10);
+        ctx.stroke();
+      }
+      for (let r = 0; r < 5; r += 1) {
+        const prog = ((r / 5 + (tick * 0.08)) % 1);
+        const yPos = horizonY + Math.pow(prog, 2.2) * (h - horizonY);
+        ctx.beginPath();
+        ctx.moveTo(0, yPos);
+        ctx.lineTo(w, yPos);
+        ctx.stroke();
+      }
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i];
+        p.x = (p.x + p.vx + 1) % 1;
+        p.y = (p.y + p.vy * 0.45) % 1;
+        const px = p.x * w;
+        const py = p.y * h;
+        ctx.fillStyle = `rgba(${strokeRgb}, ${0.18 + p.z * 0.22})`;
+        ctx.beginPath();
+        ctx.arc(px, py, 1.5 * p.z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function init3DTilt() {
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    document.addEventListener("pointermove", (e) => {
+      const card = e.target.closest(".hero-card, .login-card, .stat-card, .device-card");
+      if (!card) return;
+      card.classList.add("tilt-3d");
+      const rect = card.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = (e.clientX - rect.left) / rect.width - 0.5;
+      const ny = (e.clientY - rect.top) / rect.height - 0.5;
+      card.style.setProperty("--rx", `${(-ny * 5).toFixed(2)}deg`);
+      card.style.setProperty("--ry", `${(nx * 5).toFixed(2)}deg`);
+    });
+    document.addEventListener("pointerout", (e) => {
+      const card = e.target.closest(".tilt-3d");
+      if (card && !card.contains(e.relatedTarget)) {
+        card.style.setProperty("--rx", "0deg");
+        card.style.setProperty("--ry", "0deg");
+      }
+    });
   }
 
   function setChromeVisible(visible) {
@@ -854,6 +1029,7 @@
               <div class="small muted mono">ID ${u.user_id} | Role: ${escapeHtml(u.role)} | Access: ${escapeHtml(u.remaining_label)} | Refs: ${u.referral_count || 0}</div>
             </div>
             <div class="btn-row">
+              <button class="btn btn-ghost btn-sm quick-key-btn" data-uid="${u.user_id}" type="button">Key</button>
               <button class="btn btn-ghost btn-sm quick-gift-btn" data-uid="${u.user_id}" type="button">+24h</button>
               <button class="btn btn-ghost btn-sm quick-unlim-btn" data-uid="${u.user_id}" type="button">Unlimited</button>
               <button class="btn btn-danger btn-sm quick-revoke-btn" data-uid="${u.user_id}" type="button">Revoke</button>
@@ -861,6 +1037,22 @@
             </div>
           </div>
         `).join("") || `<div class="muted small">No users yet.</div>`;
+        $("adm-users-list").querySelectorAll(".quick-key-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const kr = await api("/api/auth/issue-key", {
+                method: "POST",
+                body: JSON.stringify({ user_id: Number(btn.dataset.uid) }),
+              });
+              if ($("adm-issued-key-box")) {
+                $("adm-issued-key-label").textContent = `Key for User ID ${btn.dataset.uid} (10m single-use)`;
+                $("adm-issued-key-val").value = kr.login_key.key;
+                $("adm-issued-key-box").classList.remove("hidden");
+              }
+              showToast(`Issued key for ${btn.dataset.uid}`);
+            } catch (err) { showToast(err.message); }
+          };
+        });
         $("adm-users-list").querySelectorAll(".quick-gift-btn").forEach((btn) => {
           btn.onclick = async () => {
             try {
@@ -1417,6 +1609,42 @@
     $("btn-close-webapp").onclick = () => {
       if (tg && tg.close) tg.close();
     };
+
+    if ($("theme-switcher-top")) {
+      $("theme-switcher-top").onchange = (e) => applyTheme(e.target.value);
+    }
+    if ($("theme-switcher-login")) {
+      $("theme-switcher-login").onchange = (e) => applyTheme(e.target.value);
+    }
+    document.querySelectorAll("#theme-gallery .theme-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTheme(btn.dataset.settheme);
+        showToast(`Theme: ${btn.dataset.settheme.replace("-", " ")}`);
+      });
+    });
+    if ($("btn-adm-create-key-self")) {
+      $("btn-adm-create-key-self").onclick = async () => {
+        try {
+          const kr = await api("/api/auth/issue-key", { method: "POST", body: JSON.stringify({}) });
+          $("adm-issued-key-label").textContent = "Admin Self Key (10m single-use)";
+          $("adm-issued-key-val").value = kr.login_key.key;
+          $("adm-issued-key-box").classList.remove("hidden");
+          showToast("Admin login key generated");
+        } catch (err) { showToast(err.message); }
+      };
+    }
+    if ($("btn-copy-adm-key")) {
+      $("btn-copy-adm-key").onclick = async () => {
+        const val = $("adm-issued-key-val").value;
+        if (!val) return;
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast("Issued key copied");
+        } catch (_) {
+          $("adm-issued-key-val").select();
+        }
+      };
+    }
   }
 
   async function probeLoginHealth() {
@@ -1431,8 +1659,13 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    let savedTheme = "obsidian-violet";
+    try { savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "obsidian-violet"; } catch (_) {}
+    applyTheme(savedTheme);
     hydrateIcons();
     bindEvents();
+    startFxCanvas();
+    init3DTilt();
     probeLoginHealth();
     checkExistingSession();
   });

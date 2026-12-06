@@ -1004,22 +1004,23 @@ def open_panel_button(label: str = "OPEN PANEL") -> InlineKeyboardButton:
 
 
 def connect_inline_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
+    is_adm = uid is not None and _is_admin(uid)
     rows = [
         [open_panel_button("OPEN PANEL")],
         [
-            styled_button("GET LOGIN KEY", "get_login_key", "success", emoji_name="KEY_LOGIN"),
             styled_button("DEVICES", "device_list", "primary", emoji_name="DEVICE_PHONE"),
-        ],
-        [
             styled_button("PROFILE", "user_profile", "primary", emoji_name="USER_PROFILE"),
-            styled_button("BOT STATUS", "bot_status", "primary", emoji_name="HEALTH_PULSE"),
         ],
         [
+            styled_button("BOT STATUS", "bot_status", "primary", emoji_name="HEALTH_PULSE"),
             styled_button("HELP & SUPPORT", "help_support", "primary", emoji_name="HELP_SUPPORT"),
         ],
     ]
-    if uid is not None and _is_admin(uid):
-        rows.append([styled_button("ADMIN MENU", "admin_back", "danger", emoji_name="ADMIN_GEAR")])
+    if is_adm:
+        rows.append([
+            styled_button("CREATE LOGIN KEY", "get_login_key", "success", emoji_name="KEY_LOGIN"),
+            styled_button("ADMIN MENU", "admin_back", "danger", emoji_name="ADMIN_GEAR"),
+        ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1057,7 +1058,10 @@ def admin_panel_kb() -> InlineKeyboardMarkup:
             ),
             styled_button("REFER HOURS", "admin_set_ref_hours", "primary", emoji_name="TIMER_CLOCK"),
         ],
-        [styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW")],
+        [
+            styled_button("ISSUE LOGIN KEY", "admin_issue_key", "success", emoji_name="KEY_LOGIN"),
+            styled_button("MAIN MENU", "menu_back", "primary", emoji_name="BACK_ARROW"),
+        ],
     ])
 
 
@@ -1293,16 +1297,16 @@ async def panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         first_name=update.effective_user.first_name or "User",
         last_name=update.effective_user.last_name or "",
     )
-    kb = InlineKeyboardMarkup([
-        [open_panel_button("OPEN PANEL")],
-        [styled_button("GET LOGIN KEY", "get_login_key", "success", emoji_name="KEY_LOGIN")],
-    ])
+    rows = [[open_panel_button("OPEN PANEL")]]
+    if _is_admin(uid):
+        rows.append([styled_button("CREATE LOGIN KEY", "get_login_key", "success", emoji_name="KEY_LOGIN")])
+    kb = InlineKeyboardMarkup(rows)
     await _safe_send_html(
         context.bot,
         update.effective_chat.id,
         _bold_blockquote(
             f"{tg_emoji('PANEL_APP')} KOHLI OTP PANEL\n\n"
-            "Tap OPEN PANEL to launch the Mini App, or GET LOGIN KEY for browser login."
+            "Tap OPEN PANEL to launch the Mini App."
         ),
         reply_markup=kb,
     )
@@ -1310,21 +1314,43 @@ async def panel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def login_key_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
-    if not await _require_access(update, context):
+    if not _is_admin(uid):
+        await _safe_send_html(
+            context.bot,
+            update.effective_chat.id,
+            _bold_blockquote(f"{tg_emoji('LOCK_ACCESS')} Only Administrators can generate Mini App login keys."),
+        )
         return
+
+    target_uid = uid
+    if update.message and update.message.text and " " in update.message.text:
+        arg = update.message.text.split(maxsplit=1)[1].strip()
+        try:
+            target_uid = int(arg)
+            if shared_db.get_user(target_uid) is None:
+                shared_db.upsert_user(target_uid)
+        except ValueError:
+            await _safe_send_html(
+                context.bot,
+                update.effective_chat.id,
+                _bold_blockquote("Usage: <code>/loginkey</code> or <code>/loginkey &lt;user_id&gt;</code>"),
+            )
+            return
+
     msg = await _safe_send_html(
         context.bot,
         update.effective_chat.id,
-        _bold_blockquote(f"{tg_emoji('KEY_LOGIN')} [1/2] Verifying account permissions..."),
+        _bold_blockquote(f"{tg_emoji('KEY_LOGIN')} [1/2] Issuing one-time login key for <code>{target_uid}</code>..."),
     )
     await asyncio.sleep(0.35)
-    issued = shared_db.create_login_key(uid, ttl_seconds=600)
+    issued = shared_db.create_login_key(target_uid, ttl_seconds=600)
+    shared_db.log_audit(actor_user_id=uid, action="bot_issue_login_key", target=str(target_uid), source="bot")
     kb = InlineKeyboardMarkup([[open_panel_button("OPEN PANEL")]])
     fallback = _bold_blockquote(
-        f"{tg_emoji('KEY_LOGIN')} MINI APP LOGIN KEY\n\n"
+        f"{tg_emoji('KEY_LOGIN')} ADMIN LOGIN KEY\n\n"
+        f"Target User: <code>{target_uid}</code>\n"
         f"Key: <code>{issued['key']}</code>\n"
-        f"{tg_emoji('TIMER_CLOCK')} Valid for 10 minutes (single-use)\n\n"
-        "Paste this key on the Kohli OTP Panel login page."
+        f"{tg_emoji('TIMER_CLOCK')} Valid for 10 minutes (single-use)"
     )
     rich = build_login_key_rich_html(issued["key"])
     try:
@@ -1884,6 +1910,33 @@ async def admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if action == "issue_key_for":
+        if text.lower() == "self":
+            target_uid = uid
+        else:
+            try:
+                target_uid = int(text)
+            except ValueError:
+                await _safe_send_html(context.bot, update.effective_chat.id, _bold_blockquote("Send numeric user ID or <code>self</code>."), reply_markup=admin_back_kb())
+                return
+            if shared_db.get_user(target_uid) is None:
+                shared_db.upsert_user(target_uid)
+        issued = shared_db.create_login_key(target_uid, ttl_seconds=600)
+        context.user_data.pop("admin_action", None)
+        shared_db.log_audit(actor_user_id=uid, action="bot_issue_login_key", target=str(target_uid), source="bot")
+        await _safe_send_html(
+            context.bot,
+            update.effective_chat.id,
+            _bold_blockquote(
+                f"{tg_emoji('KEY_LOGIN')} LOGIN KEY CREATED\n\n"
+                f"User ID: <code>{target_uid}</code>\n"
+                f"Key: <code>{issued['key']}</code>\n"
+                "Valid 10 minutes (single-use)"
+            ),
+            reply_markup=admin_panel_kb(),
+        )
+        return
+
     if action == "add_firebase":
         url = normalize_firebase_url(text)
         if not url:
@@ -2275,6 +2328,15 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_edit_callback_message(q, f"{tg_emoji('BROADCAST_MEGA')} Send the broadcast message to deliver to all users.", reply_markup=admin_back_kb())
         return
 
+    if data == "admin_issue_key":
+        context.user_data["admin_action"] = "issue_key_for"
+        await _safe_edit_callback_message(
+            q,
+            f"{tg_emoji('KEY_LOGIN')} Send numeric Telegram user ID to issue a 10m login key (or send <code>self</code>).",
+            reply_markup=admin_back_kb(),
+        )
+        return
+
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -2306,6 +2368,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "get_login_key":
+        if not is_adm:
+            await q.answer("Only Administrators can create login keys.", show_alert=True)
+            return
         await _safe_edit_callback_message(q, f"{tg_emoji('KEY_LOGIN')} [1/2] Issuing one-time login key...")
         await asyncio.sleep(0.25)
         issued = shared_db.create_login_key(uid, ttl_seconds=600)
@@ -2551,7 +2616,7 @@ def build_application(token: Optional[str] = None, *, close_db_on_shutdown: bool
                 r"^admin_(back|stats|channels|add_channel|add_firebase|manage_fb|broadcast|"
                 r"toggle_maintenance|toggle_captcha|toggle_phone_only|remove_channel:.+|set_default_channel:.+|"
                 r"verify_channel:.+|fb_refresh:.+|fb_approve:.+|fb_delete:.+|fb_info:.+|"
-                r"gift_access|gift_single|gift_all|gift_unlimited|set_ref_hours|revoke_single|revoke_all|revoke_all_confirm)$"
+                r"gift_access|gift_single|gift_all|gift_unlimited|set_ref_hours|issue_key|revoke_single|revoke_all|revoke_all_confirm)$"
             ),
         )
     )

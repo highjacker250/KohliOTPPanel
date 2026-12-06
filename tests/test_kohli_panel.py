@@ -106,14 +106,20 @@ class TestBotModuleIntegration(unittest.TestCase):
                 self.assertEqual(btn.web_app.url, "https://kohli-panel.trycloudflare.com")
 
                 kb = mod.connect_inline_kb()
-                self.assertEqual(len(kb.inline_keyboard), 4)
+                self.assertEqual(len(kb.inline_keyboard), 3)
                 self.assertIsNotNone(kb.inline_keyboard[0][0].web_app)
+                kb_cbs = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
+                self.assertNotIn("get_login_key", kb_cbs)
 
                 admin_connect_kb = mod.connect_inline_kb(8912420883)
-                self.assertEqual(len(admin_connect_kb.inline_keyboard), 5)
+                self.assertEqual(len(admin_connect_kb.inline_keyboard), 4)
+                adm_cbs = [b.callback_data for row in admin_connect_kb.inline_keyboard for b in row if b.callback_data]
+                self.assertIn("get_login_key", adm_cbs)
 
                 admin_kb = mod.admin_panel_kb()
                 self.assertIsNotNone(admin_kb.inline_keyboard[0][0].web_app)
+                adm_panel_cbs = [b.callback_data for row in admin_kb.inline_keyboard for b in row if b.callback_data]
+                self.assertIn("admin_issue_key", adm_panel_cbs)
 
                 mod.grant_access(5555, 3600)
                 synced_user = mod.shared_db.get_user(5555)
@@ -245,6 +251,13 @@ class TestProductionReadiness(unittest.TestCase):
         self.assertIn("dash-poll-interval", index_html)
         self.assertIn("adm-referral-hours", index_html)
         self.assertIn("gift-unlimited", index_html)
+        self.assertIn("id=\"fx-stage\"", index_html)
+        self.assertIn("id=\"theme-gallery\"", index_html)
+        for theme_name in ("obsidian-violet", "anime-sakura", "cyber-emerald", "crimson-mecha", "solar-gold", "arctic-cyan"):
+            self.assertIn(theme_name, index_html)
+            self.assertIn(theme_name, app_js)
+        self.assertIn("[data-theme=\"anime-sakura\"]", styles_css)
+        self.assertIn("tilt-3d", styles_css)
         self.assertIn("<svg", app_js)
         self.assertIn("prefers-reduced-motion", styles_css)
         self.assertIn("overflow-x: clip", styles_css)
@@ -1014,18 +1027,25 @@ class TestUpgradedFeaturesAPI(AioHTTPTestCase):
             ares = await self.client.get(f"/assets/{asset}")
             self.assertEqual(ares.status, 200, f"Asset /assets/{asset} failed to load")
 
-        # User issues desktop one-time key via /api/auth/issue-key (channel @kohli_public_ch blocks until cleared)
-        issued_desktop = await self.client.post("/api/auth/issue-key", headers=user_hdr)
+        # Firebase URLs remain strictly hidden from regular users
+        user_dash_txt = await (await self.client.get("/api/dashboard", headers=user_hdr)).text()
+        user_devs_txt = await (await self.client.get("/api/devices", headers=user_hdr)).text()
+        self.assertNotIn("firebaseio.com", user_dash_txt)
+        self.assertNotIn("firebaseio.com", user_devs_txt)
+
+        # Only Admin can issue login keys via /api/auth/issue-key
+        self.assertEqual((await self.client.post("/api/auth/issue-key", headers=user_hdr)).status, 403)
+        issued_desktop = await self.client.post("/api/auth/issue-key", headers=adm_hdr, json={"user_id": 2002})
         self.assertEqual(issued_desktop.status, 200)
         desktop_key = (await issued_desktop.json())["login_key"]["key"]
         self.assertTrue(desktop_key.startswith("KOT-"))
         self.assertEqual((await self.client.post("/api/auth/bot-key", json={"key": desktop_key})).status, 403)
 
-        # Remove remaining public channel -> fresh desktop key login succeeds
+        # Remove remaining public channel -> user 2002 signs in with admin-issued key
         adm_chs_left = await (await self.client.get("/api/admin/channels", headers=adm_hdr)).json()
         for ch_left in adm_chs_left["channels"]:
             await self.client.delete(f"/api/admin/channels/{ch_left['id']}", headers=adm_hdr)
-        issued_desktop2 = await self.client.post("/api/auth/issue-key", headers=user_hdr)
+        issued_desktop2 = await self.client.post("/api/auth/issue-key", headers=adm_hdr, json={"user_id": 2002})
         desktop_key2 = (await issued_desktop2.json())["login_key"]["key"]
         self.assertEqual((await self.client.post("/api/auth/bot-key", json={"key": desktop_key2})).status, 200)
 

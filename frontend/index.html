@@ -1,17 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="obsidian-violet">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#090D16" />
+  <meta name="theme-color" content="#07050c" />
   <title>KOHLI OTP PANEL</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <canvas id="fx-stage" class="fx-stage" aria-hidden="true"></canvas>
   <div id="app" class="app-shell">
     <!-- Top Bar -->
     <header id="top-bar" class="top-bar surface hidden">
@@ -27,6 +28,14 @@
         </div>
       </div>
       <div class="top-right">
+        <select id="theme-switcher-top" class="select select-compact theme-select" aria-label="Theme">
+          <option value="obsidian-violet">Obsidian Violet</option>
+          <option value="anime-sakura">Anime Sakura</option>
+          <option value="cyber-emerald">Cyber Emerald</option>
+          <option value="crimson-mecha">Crimson Mecha</option>
+          <option value="solar-gold">Solar Gold</option>
+          <option value="arctic-cyan">Arctic Cyan</option>
+        </select>
         <button id="btn-top-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh"></button>
         <button id="btn-top-notif" class="icon-btn notif-btn" type="button" title="Notifications" aria-label="Notifications">
           <span class="notif-icon-slot"></span>
@@ -70,17 +79,27 @@
             <div class="login-topbar">
               <div class="login-brand">
                 <div class="logo-ring" id="login-logo-icon"></div>
-                <span class="login-brand-name">KOHLI OTP PANEL</span>
+                <div>
+                  <span class="login-brand-name">KOHLI OTP OPS</span>
+                  <span class="status-pill-dot">
+                    <span class="dot on pulse"></span>
+                    <span id="login-health-pill">Checking gateway...</span>
+                  </span>
+                </div>
               </div>
-              <span class="status-pill-dot">
-                <span class="dot on"></span>
-                <span id="login-health-pill">Checking gateway...</span>
-              </span>
+              <select id="theme-switcher-login" class="select select-compact theme-select" aria-label="Select visual theme">
+                <option value="obsidian-violet">Obsidian Violet</option>
+                <option value="anime-sakura">Anime Sakura</option>
+                <option value="cyber-emerald">Cyber Emerald</option>
+                <option value="crimson-mecha">Crimson Mecha</option>
+                <option value="solar-gold">Solar Gold</option>
+                <option value="arctic-cyan">Arctic Cyan</option>
+              </select>
             </div>
 
             <div class="login-heading">
-              <h1>Sign in to console</h1>
-              <p class="muted small">Enter your one-time bot login key or authenticate inside Telegram.</p>
+              <h1 class="hero-title-fx">COMMAND ACCESS</h1>
+              <p class="muted small">Authenticate with a bot-issued single-use key or launch directly from Telegram Mini App.</p>
             </div>
 
             <div class="login-mode-tabs" id="login-mode-tabs">
@@ -124,7 +143,7 @@
                 <span class="pill" id="dash-role-pill">MEMBER</span>
                 <span class="pill pill-live" id="dash-countdown-pill">SYNCED</span>
               </div>
-              <h2 id="dash-greeting">Welcome</h2>
+              <h2 id="dash-greeting" class="hero-title-fx">Welcome</h2>
               <p class="muted" id="dash-access-line">Loading access status...</p>
             </div>
             <button id="btn-dash-refresh" class="btn btn-primary btn-sm" type="button">Refresh</button>
@@ -390,12 +409,12 @@
             <div><span class="muted">Total Referrals</span><strong id="profile-referrals">0</strong></div>
           </div>
         </div>
-        <div class="surface card form-stack">
+        <div id="profile-issue-key-card" class="surface card form-stack admin-only-block hidden">
           <div class="card-head" style="margin-bottom:0">
-            <h3>Desktop / External Login Key</h3>
+            <h3>Admin Key Generator</h3>
             <button id="btn-issue-login-key" class="btn btn-primary btn-sm" type="button">Generate Key</button>
           </div>
-          <p class="muted small" style="margin:0">Mint a single-use 10-minute key to sign into KOHLI OTP PANEL from another browser.</p>
+          <p class="muted small" style="margin:0">Administrators only: mint a single-use 10-minute key for Mini App login.</p>
           <div id="profile-key-wrap" class="copy-row hidden">
             <input id="profile-issued-key" class="input mono" readonly />
             <button id="btn-copy-issued-key" class="btn btn-ghost btn-sm" type="button">Copy</button>
@@ -448,7 +467,40 @@
       <!-- 9. SETTINGS -->
       <section id="screen-settings" class="screen hidden">
         <div class="card-head section-head">
-          <h2>Settings</h2>
+          <h2>Settings &amp; Theme Studio</h2>
+        </div>
+        <div class="surface card form-stack bracket-frame">
+          <div class="card-head" style="margin-bottom:4px">
+            <h3>Visual Theme &amp; Font Engine</h3>
+            <span class="pill" id="active-theme-pill">OBSIDIAN VIOLET</span>
+          </div>
+          <p class="muted small" style="margin:0">Switch animated canvas visuals, accent geometry, and futuristic font pairings across all screens.</p>
+          <div id="theme-gallery" class="theme-gallery">
+            <button class="theme-card active" data-settheme="obsidian-violet" type="button">
+              <span class="theme-swatch" data-swatch="violet"></span>
+              <div><strong>Obsidian Violet</strong><small class="muted">Space Grotesk • Tactical Grid</small></div>
+            </button>
+            <button class="theme-card" data-settheme="anime-sakura" type="button">
+              <span class="theme-swatch" data-swatch="sakura"></span>
+              <div><strong>Anime Sakura</strong><small class="muted">Chakra Petch • Falling Petals</small></div>
+            </button>
+            <button class="theme-card" data-settheme="cyber-emerald" type="button">
+              <span class="theme-swatch" data-swatch="emerald"></span>
+              <div><strong>Cyber Emerald</strong><small class="muted">Chakra Petch • Matrix Stream</small></div>
+            </button>
+            <button class="theme-card" data-settheme="crimson-mecha" type="button">
+              <span class="theme-swatch" data-swatch="crimson"></span>
+              <div><strong>Crimson Mecha</strong><small class="muted">Orbitron • Radar Sweep</small></div>
+            </button>
+            <button class="theme-card" data-settheme="solar-gold" type="button">
+              <span class="theme-swatch" data-swatch="gold"></span>
+              <div><strong>Solar Gold</strong><small class="muted">Syne • Luxury Shimmer</small></div>
+            </button>
+            <button class="theme-card" data-settheme="arctic-cyan" type="button">
+              <span class="theme-swatch" data-swatch="cyan"></span>
+              <div><strong>Arctic Cyan</strong><small class="muted">Chakra Petch • Cryo Mesh</small></div>
+            </button>
+          </div>
         </div>
         <form id="settings-form" class="form-stack">
           <div class="surface card form-stack">
@@ -589,7 +641,17 @@
             </form>
           </div>
           <div class="surface card">
-            <h3>Registered Users & Roles</h3>
+            <div class="card-head">
+              <h3>Registered Users &amp; Roles</h3>
+              <button id="btn-adm-create-key-self" class="btn btn-ghost btn-sm" type="button">Mint My Key</button>
+            </div>
+            <div id="adm-issued-key-box" class="token-result hidden" style="margin-top:0;margin-bottom:12px">
+              <div class="label" id="adm-issued-key-label">Issued Login Key (10m single-use)</div>
+              <div class="copy-row">
+                <input id="adm-issued-key-val" class="input mono" readonly />
+                <button id="btn-copy-adm-key" class="btn btn-primary btn-sm" type="button">Copy</button>
+              </div>
+            </div>
             <div id="adm-users-list" class="list-stack"></div>
           </div>
         </div>
