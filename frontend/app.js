@@ -4,11 +4,60 @@
   const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   const SESSION_KEY = "kohli_otp_session_token";
 
+  const ICONS = {
+    arrowLeft: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
+    menu: '<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    refresh: '<path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M8 16H3v5"/>',
+    bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+    home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+    barChart: '<line x1="12" x2="12" y1="20" y2="10"/><line x1="18" x2="18" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="16"/>',
+    smartphone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>',
+    activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+    user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    logOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+    wifi: '<path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 20 0"/><line x1="12" x2="12.01" y1="20" y2="20"/>',
+    wifiOff: '<line x1="2" x2="22" y1="2" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/><path d="M5 13a10 10 0 0 1 5.24-2.76"/><line x1="12" x2="12.01" y1="20" y2="20"/>',
+    server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+    battery: '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/>',
+    signal: '<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  };
+
+  function svgIcon(name, size = 16) {
+    const paths = ICONS[name] || ICONS.shield;
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  }
+
+  function hydrateIcons() {
+    $("btn-back").innerHTML = svgIcon("arrowLeft", 18);
+    $("btn-menu").innerHTML = svgIcon("menu", 18);
+    $("btn-close-drawer").innerHTML = svgIcon("x", 18);
+    $("btn-close-enroll").innerHTML = svgIcon("x", 18);
+    $("btn-top-refresh").innerHTML = svgIcon("refresh", 18);
+    $("brand-mark-icon").innerHTML = svgIcon("shield", 18);
+    $("drawer-mark-icon").innerHTML = svgIcon("shield", 18);
+    $("login-logo-icon").innerHTML = svgIcon("lock", 26);
+    document.querySelector(".notif-icon-slot").innerHTML = svgIcon("bell", 18);
+    document.querySelectorAll(".nav-item[data-icon]").forEach((el) => {
+      el.innerHTML = `${svgIcon(el.dataset.icon, 17)}<span>${el.textContent}</span>`;
+    });
+    document.querySelectorAll(".bnav-item[data-icon]").forEach((el) => {
+      el.querySelector(".bnav-icon").innerHTML = svgIcon(el.dataset.icon, 18);
+    });
+    document.querySelectorAll("[data-svg]").forEach((el) => {
+      el.innerHTML = svgIcon(el.dataset.svg, 16);
+    });
+  }
+
   const state = {
     token: sessionStorage.getItem(SESSION_KEY) || "",
     user: null,
     botUsername: "KohliOTPBot",
     currentScreen: "login",
+    currentAdminTab: "overview",
     historyStack: [],
     selectedDeviceKey: "",
     settings: {
@@ -30,14 +79,15 @@
 
   const SCREEN_TITLES = {
     login: "Authentication",
-    dashboard: "Dashboard",
+    dashboard: "Overview",
     stats: "Statistics",
-    devices: "Device Management",
+    devices: "Devices",
     "device-detail": "Device Details",
-    profile: "User Profile",
+    profile: "Profile",
     notifications: "Notifications",
     activity: "Activity History",
     settings: "Settings",
+    admin: "Admin Panel",
     logout: "Logout",
   };
 
@@ -48,7 +98,7 @@
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.add("hidden"), 3000);
+    showToast._timer = setTimeout(() => el.classList.add("hidden"), 3200);
   }
 
   function escapeHtml(val) {
@@ -73,7 +123,7 @@
       data = {};
     }
     if (!resp.ok) {
-      if (resp.status === 401 && path !== "/api/auth/telegram") {
+      if (resp.status === 401 && !path.startsWith("/api/auth/") && path !== "/api/devices/heartbeat") {
         clearSession();
         navigate("login", false);
       }
@@ -94,6 +144,14 @@
       clearInterval(state.refreshTimer);
       state.refreshTimer = null;
     }
+    updateRoleVisibility();
+  }
+
+  function updateRoleVisibility() {
+    const isAdmin = Boolean(state.user && state.user.is_admin);
+    $("drawer-admin-btn").classList.toggle("hidden", !isAdmin);
+    $("bnav-admin-btn").classList.toggle("hidden", !isAdmin);
+    $("dash-admin-shortcut").classList.toggle("hidden", !isAdmin);
   }
 
   function setChromeVisible(visible) {
@@ -108,6 +166,10 @@
   }
 
   function navigate(screen, pushHistory = true) {
+    if (screen === "admin" && !(state.user && state.user.is_admin)) {
+      showToast("Administrator permissions required");
+      return;
+    }
     if (pushHistory && state.currentScreen && state.currentScreen !== screen && state.currentScreen !== "login") {
       state.historyStack.push(state.currentScreen);
     }
@@ -117,6 +179,7 @@
     });
     const isAuth = Boolean(state.token && state.user && screen !== "login");
     setChromeVisible(isAuth);
+    updateRoleVisibility();
     $("top-subtitle").textContent = SCREEN_TITLES[screen] || "Panel";
     $("btn-back").classList.toggle("hidden", state.historyStack.length === 0 || screen === "dashboard");
     updateNavActive(screen);
@@ -155,10 +218,12 @@
     if (channels && channels.length) {
       box.classList.remove("hidden");
       box.innerHTML = channels
-        .map(
-          (ch) =>
-            `<a class="btn btn-accent btn-sm" style="display:block;text-decoration:none;margin-bottom:6px" href="${escapeHtml(ch.url || "#")}" target="_blank" rel="noopener">Join ${escapeHtml(ch.label || ch.id)}</a>`
-        )
+        .map((ch) => {
+          if (ch.is_private || !ch.url) {
+            return `<div class="list-item small">Private channel: <strong>${escapeHtml(ch.label || ch.id)}</strong> (join via bot /start)</div>`;
+          }
+          return `<a class="btn btn-ghost btn-sm" style="display:flex;text-decoration:none;margin-bottom:6px" href="${escapeHtml(ch.url)}" target="_blank" rel="noopener">Join ${escapeHtml(ch.label || ch.id)}</a>`;
+        })
         .join("");
     } else {
       box.classList.add("hidden");
@@ -166,11 +231,23 @@
     }
   }
 
+  async function completeAuth(res) {
+    state.token = res.token;
+    state.user = res.user;
+    state.botUsername = res.bot_username || "KohliOTPBot";
+    sessionStorage.setItem(SESSION_KEY, state.token);
+    updateRoleVisibility();
+    await syncSettingsPreferences();
+    state.historyStack = [];
+    navigate("dashboard", false);
+    showToast("Authenticated");
+  }
+
   async function authenticateTelegram() {
     const initData = tg && tg.initData ? tg.initData : "";
     if (!initData) {
       setAuthStatus(
-        "Open this Mini App from the Telegram bot's OPEN PANEL button to sign in with Telegram.",
+        "Open via Telegram OPEN PANEL or enter a login key generated by /loginkey in the bot.",
         false
       );
       return;
@@ -181,17 +258,28 @@
         method: "POST",
         body: JSON.stringify({ initData }),
       });
-      state.token = res.token;
-      state.user = res.user;
-      state.botUsername = res.bot_username || "KohliOTPBot";
-      sessionStorage.setItem(SESSION_KEY, state.token);
-      await syncSettingsPreferences();
-      state.historyStack = [];
-      navigate("dashboard", false);
-      showToast("Signed in via Telegram");
+      await completeAuth(res);
     } catch (err) {
       const channels = err.payload && err.payload.channels ? err.payload.channels : [];
       setAuthStatus(err.message || "Authentication failed.", false, channels);
+    }
+  }
+
+  async function authenticateBotKey(evt) {
+    evt.preventDefault();
+    const key = $("bot-key-input").value.trim();
+    if (!key) return;
+    setAuthStatus("Verifying bot login key...", true);
+    try {
+      const res = await api("/api/auth/bot-key", {
+        method: "POST",
+        body: JSON.stringify({ key }),
+      });
+      $("bot-key-input").value = "";
+      await completeAuth(res);
+    } catch (err) {
+      const channels = err.payload && err.payload.channels ? err.payload.channels : [];
+      setAuthStatus(err.message || "Invalid bot login key.", false, channels);
     }
   }
 
@@ -230,6 +318,7 @@
       const res = await api("/api/auth/session");
       state.user = res.user;
       state.botUsername = res.bot_username || "KohliOTPBot";
+      updateRoleVisibility();
       await syncSettingsPreferences();
       state.historyStack = [];
       navigate("dashboard", false);
@@ -242,35 +331,19 @@
   function loadScreenData(screen) {
     if (!state.token && screen !== "login") return;
     switch (screen) {
-      case "dashboard":
-        loadDashboard();
-        break;
-      case "stats":
-        loadStats();
-        break;
-      case "devices":
-        loadDevices();
-        break;
-      case "device-detail":
-        loadDeviceDetail();
-        break;
-      case "profile":
-        loadProfile();
-        break;
-      case "notifications":
-        loadNotifications();
-        break;
-      case "activity":
-        loadActivity();
-        break;
-      case "settings":
-        loadSettings();
-        break;
+      case "dashboard": loadDashboard(); break;
+      case "stats": loadStats(); break;
+      case "devices": loadDevices(); break;
+      case "device-detail": loadDeviceDetail(); break;
+      case "profile": loadProfile(); break;
+      case "notifications": loadNotifications(); break;
+      case "activity": loadActivity(); break;
+      case "settings": loadSettings(); break;
+      case "admin": loadAdminPanel(); break;
       case "logout":
         $("btn-close-webapp").classList.toggle("hidden", !(tg && tg.close));
         break;
-      default:
-        break;
+      default: break;
     }
   }
 
@@ -278,9 +351,10 @@
     try {
       const data = await api("/api/dashboard");
       state.user = data.user;
+      updateRoleVisibility();
       $("dash-role-pill").textContent = data.user.is_admin ? "ADMIN" : "MEMBER";
-      $("dash-greeting").textContent = `Hi, ${data.user.first_name || "User"}`;
-      $("dash-access-line").textContent = `Access: ${data.user.remaining_label} • Referrals: ${data.user.referral_count}`;
+      $("dash-greeting").textContent = `Welcome, ${data.user.first_name || "User"}`;
+      $("dash-access-line").textContent = `Access: ${data.user.remaining_label} | Referrals: ${data.user.referral_count}`;
       $("dash-consented-total").textContent = data.stats.consented_total;
       $("dash-consented-online").textContent = data.stats.consented_online;
       $("dash-pool-online").textContent = data.stats.pool_online;
@@ -322,20 +396,19 @@
       const perFb = data.device_stats.per_fb || {};
       const entries = Object.entries(perFb);
       if (!entries.length) {
-        container.innerHTML = `<div class="muted small">No panel sync snapshots recorded yet.</div>`;
+        container.innerHTML = `<div class="muted small">No Firebase panel sync snapshots recorded yet.</div>`;
         return;
       }
       container.innerHTML = entries
         .map(([tag, c]) => {
           const on = Number(c.online || 0);
           const off = Number(c.offline || 0);
-          const total = Math.max(1, on + off);
-          const pct = Math.round((on / total) * 100);
+          const pct = Math.round((on / Math.max(1, on + off)) * 100);
           return `
             <div class="list-item" style="flex-direction:column;align-items:stretch;">
               <div class="device-top">
                 <strong>${escapeHtml(tag)}</strong>
-                <span class="small muted">🟢 ${on} &nbsp;|&nbsp; 🔴 ${off}</span>
+                <span class="small muted">Online ${on} / Offline ${off}</span>
               </div>
               <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
             </div>
@@ -358,6 +431,15 @@
       });
       const data = await api(`/api/devices?${params.toString()}`);
 
+      const pendingCount = Number(data.pending_firebase_count || 0);
+      const banner = $("pending-firebase-banner");
+      if (state.user && state.user.is_admin && pendingCount > 0) {
+        banner.classList.remove("hidden");
+        $("pending-firebase-text").textContent = `${pendingCount} Firebase device(s) awaiting consent approval`;
+      } else {
+        banner.classList.add("hidden");
+      }
+
       const panelSel = $("device-panel-filter");
       const prevPanel = state.deviceFilter.panel;
       panelSel.innerHTML = `<option value="all">All Panels</option>` +
@@ -371,7 +453,7 @@
       const listEl = $("device-list");
       const devices = data.devices || [];
       if (!devices.length) {
-        listEl.innerHTML = `<div class="glass card muted small">No consent-enrolled devices match your filter. Use <strong>+ Enroll</strong> to register a consent-verified device.</div>`;
+        listEl.innerHTML = `<div class="surface card muted small">No consent-enrolled devices match this filter. Enroll a device or approve discovered Firebase devices in Admin Panel.</div>`;
         return;
       }
 
@@ -379,7 +461,7 @@
       listEl.innerHTML = devices
         .map(
           (d) => `
-          <div class="glass device-card${compactCls}" data-key="${escapeHtml(d.device_key)}">
+          <div class="surface device-card${compactCls}" data-key="${escapeHtml(d.device_key)}">
             <div class="device-top">
               <strong>${escapeHtml(d.name)}</strong>
               <span class="status-dot">
@@ -388,10 +470,10 @@
               </span>
             </div>
             <div class="device-meta">
-              <span class="mono">${escapeHtml(d.panel_tag || "LOCAL")}</span>
-              <span>ID: ${escapeHtml(d.device_id)}</span>
-              <span>🔋 ${escapeHtml(d.battery)}</span>
-              <span>📶 ${escapeHtml(d.network)}</span>
+              <span class="meta-item mono">${escapeHtml(d.device_uid)}</span>
+              <span class="meta-item">${svgIcon("server", 13)} ${escapeHtml(d.panel_tag || "LOCAL")}</span>
+              <span class="meta-item">${svgIcon("battery", 13)} ${escapeHtml(d.battery)}</span>
+              <span class="meta-item">${svgIcon("signal", 13)} ${escapeHtml(d.network)}</span>
             </div>
           </div>
         `
@@ -411,15 +493,15 @@
 
   async function openEnrollModal() {
     $("enroll-modal").classList.remove("hidden");
+    $("enroll-token-result").classList.add("hidden");
     const isAdmin = Boolean(state.user && state.user.is_admin);
     const sharedOpt = $("enroll-scope").querySelector('option[value="shared_pool"]');
     if (sharedOpt) {
       sharedOpt.hidden = !isAdmin;
       sharedOpt.disabled = !isAdmin;
     }
-    if (!isAdmin) {
-      $("enroll-scope").value = "owner_only";
-    }
+    if (!isAdmin) $("enroll-scope").value = "owner_only";
+
     const candWrap = $("candidate-picker-wrap");
     if (isAdmin) {
       try {
@@ -428,7 +510,7 @@
         if (cands.length) {
           candWrap.classList.remove("hidden");
           const sel = $("candidate-select");
-          sel.innerHTML = `<option value="">-- Select cached device --</option>` +
+          sel.innerHTML = `<option value="">-- Select cached Firebase device --</option>` +
             cands.map((c, idx) => `<option value="${idx}">${escapeHtml(c.panel_tag)} | ${escapeHtml(c.name)} (${escapeHtml(c.device_id)})</option>`).join("");
           sel.onchange = () => {
             const item = cands[Number(sel.value)];
@@ -466,13 +548,16 @@
       android_version: sel.dataset.android || "—",
       battery: sel.dataset.battery || "—",
       online: sel.dataset.online !== "0",
+      status_source: sel.dataset.selectedKey ? "firebase" : "heartbeat",
     };
     try {
-      await api("/api/devices/enroll", { method: "POST", body: JSON.stringify(payload) });
-      $("enroll-modal").classList.add("hidden");
+      const res = await api("/api/devices/enroll", { method: "POST", body: JSON.stringify(payload) });
       $("enroll-form").reset();
       delete sel.dataset.selectedKey;
-      showToast("Device enrolled with consent");
+      $("enroll-issued-uid").value = res.device.device_uid;
+      $("enroll-issued-token").value = res.device.heartbeat_token || "";
+      $("enroll-token-result").classList.remove("hidden");
+      showToast("Device enrolled");
       loadDevices();
     } catch (err) {
       showToast(err.message);
@@ -492,7 +577,7 @@
         <div class="card-head">
           <div>
             <h2 style="margin:0">${escapeHtml(d.name)}</h2>
-            <span class="muted small mono">${escapeHtml(d.device_key)}</span>
+            <span class="muted small mono">${escapeHtml(d.device_uid)} • ${escapeHtml(d.device_key)}</span>
           </div>
           <span class="status-dot">
             <span class="dot ${d.online ? "on" : "off"}"></span>
@@ -501,16 +586,16 @@
         </div>
         <div class="kv-list">
           <div><span class="muted">Panel Tag</span><strong>${escapeHtml(d.panel_tag)}</strong></div>
+          <div><span class="muted">Status Source</span><strong class="mono">${escapeHtml(d.status_source)}</strong></div>
           <div><span class="muted">Phone</span><strong class="mono">${escapeHtml(d.phone || "Not set")}</strong></div>
           <div><span class="muted">Network</span><strong>${escapeHtml(d.network)}</strong></div>
           <div><span class="muted">Android</span><strong>${escapeHtml(d.android_version)}</strong></div>
           <div><span class="muted">Battery</span><strong>${escapeHtml(d.battery)}</strong></div>
-          <div><span class="muted">Consent Status</span><strong class="text-green">${d.consent_granted ? "Granted" : "Revoked"} (${escapeHtml(d.consent_scope)})</strong></div>
-          <div><span class="muted">Consent Note</span><strong>${escapeHtml(d.consent_note || "—")}</strong></div>
+          <div><span class="muted">Consent</span><strong class="text-green">${d.consent_granted ? "Granted" : "Revoked"} (${escapeHtml(d.consent_scope)})</strong></div>
           <div><span class="muted">Last Seen</span><strong class="mono small">${escapeHtml(d.last_seen_at)}</strong></div>
         </div>
         <div style="margin-top:14px">
-          <button id="btn-revoke-consent" class="btn btn-danger btn-sm" type="button">Revoke Device Consent</button>
+          <button id="btn-revoke-consent" class="btn btn-danger btn-sm" type="button">Revoke Consent</button>
         </div>
       `;
       $("btn-revoke-consent").onclick = async () => {
@@ -525,7 +610,32 @@
           showToast(err.message);
         }
       };
-      renderActivityList($("device-events-list"), data.events || []);
+      $("detail-heartbeat-form").onsubmit = async (evt) => {
+        evt.preventDefault();
+        try {
+          await api("/api/devices/heartbeat", {
+            method: "POST",
+            body: JSON.stringify({
+              device_uid: d.device_uid,
+              heartbeat_token: $("hb-token-input").value.trim(),
+              battery: $("hb-battery-input").value.trim() || undefined,
+            }),
+          });
+          showToast("Heartbeat recorded");
+          loadDeviceDetail();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+      const events = data.events || [];
+      $("device-events-list").innerHTML = events.length
+        ? events.map((ev) => `
+            <div class="list-item">
+              <div><strong>${escapeHtml(ev.action)}</strong><div class="small muted">${escapeHtml(ev.note || ev.scope)}</div></div>
+              <span class="small muted mono">${escapeHtml(ev.created_at)}</span>
+            </div>
+          `).join("")
+        : `<div class="muted small">No consent events recorded.</div>`;
     } catch (err) {
       showToast(err.message);
       navigate("devices", false);
@@ -536,8 +646,7 @@
     try {
       const data = await api("/api/profile");
       const p = data.profile;
-      const initials = (p.first_name || "U").slice(0, 1).toUpperCase();
-      $("profile-avatar").textContent = initials;
+      $("profile-avatar").textContent = (p.first_name || "U").slice(0, 1).toUpperCase();
       $("profile-name").textContent = `${p.first_name || "User"} ${p.last_name || ""}`.trim();
       $("profile-username").textContent = p.username ? `@${p.username}` : `ID ${p.user_id}`;
       $("profile-role").textContent = p.is_admin ? "ADMIN" : "MEMBER";
@@ -546,19 +655,17 @@
       $("profile-referrals").textContent = String(p.referral_count || 0);
       $("profile-ref-link").value = data.referral_link || "";
 
-      const chList = $("profile-channels-list");
       const channels = data.required_channels || [];
-      chList.innerHTML = channels.length
-        ? channels
-            .map(
-              (c) => `
-              <div class="list-item">
-                <div><strong>${escapeHtml(c.label || c.id)}</strong><div class="small muted">${escapeHtml(c.id)}</div></div>
-                ${c.url ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" style="text-decoration:none">Open</a>` : ""}
+      $("profile-channels-list").innerHTML = channels.length
+        ? channels.map((c) => `
+            <div class="list-item">
+              <div>
+                <strong>${escapeHtml(c.title || c.chat_id)}</strong>
+                <div class="small muted">${c.is_private ? "Private channel" : escapeHtml(c.chat_id)} ${c.is_default ? "(Default)" : ""}</div>
               </div>
-            `
-            )
-            .join("")
+              ${c.invite_link ? `<a class="btn btn-ghost btn-sm" href="${escapeHtml(c.invite_link)}" target="_blank" rel="noopener" style="text-decoration:none">Open</a>` : `<span class="small muted">Masked</span>`}
+            </div>
+          `).join("")
         : `<div class="muted small">No required channels configured.</div>`;
     } catch (err) {
       showToast(err.message);
@@ -569,47 +676,28 @@
     try {
       const data = await api("/api/notifications");
       updateUnreadBadge(data.unread_count || 0);
-      const list = $("notifications-list");
       const items = data.notifications || [];
-      if (!items.length) {
-        list.innerHTML = `<div class="glass card muted small">No notifications yet.</div>`;
-        return;
-      }
-      list.innerHTML = items
-        .map(
-          (n) => `
-          <div class="list-item ${n.is_read ? "" : "unread"}">
-            <div>
-              <strong>${escapeHtml(n.title)}</strong>
-              <div class="small">${escapeHtml(n.message)}</div>
-              <div class="small muted mono">${escapeHtml(n.created_at)}</div>
+      $("notifications-list").innerHTML = items.length
+        ? items.map((n) => `
+            <div class="list-item ${n.is_read ? "" : "unread"}">
+              <div>
+                <strong>${escapeHtml(n.title)}</strong>
+                <div class="small">${escapeHtml(n.message)}</div>
+                <div class="small muted mono">${escapeHtml(n.created_at)}</div>
+              </div>
+              ${n.is_read ? `<span class="small muted">Read</span>` : `<button class="btn btn-ghost btn-sm mark-one-btn" data-id="${n.id}" type="button">Mark read</button>`}
             </div>
-            ${
-              n.is_read
-                ? `<span class="small muted">Read</span>`
-                : `<button class="btn btn-ghost btn-sm mark-one-btn" data-id="${n.id}" type="button">Read</button>`
-            }
-          </div>
-        `
-        )
-        .join("");
-
-      list.querySelectorAll(".mark-one-btn").forEach((btn) => {
-        btn.addEventListener("click", async () => {
+          `).join("")
+        : `<div class="surface card muted small">No notifications yet.</div>`;
+      $("notifications-list").querySelectorAll(".mark-one-btn").forEach((btn) => {
+        btn.onclick = async () => {
           try {
-            await api("/api/notifications/read", {
-              method: "POST",
-              body: JSON.stringify({ id: Number(btn.dataset.id) }),
-            });
+            await api("/api/notifications/read", { method: "POST", body: JSON.stringify({ id: Number(btn.dataset.id) }) });
             loadNotifications();
-          } catch (err) {
-            showToast(err.message);
-          }
-        });
+          } catch (err) { showToast(err.message); }
+        };
       });
-    } catch (err) {
-      showToast(err.message);
-    }
+    } catch (err) { showToast(err.message); }
   }
 
   function renderActivityList(container, items) {
@@ -617,19 +705,15 @@
       container.innerHTML = `<div class="muted small">No activity recorded yet.</div>`;
       return;
     }
-    container.innerHTML = items
-      .map(
-        (a) => `
-        <div class="list-item">
-          <div>
-            <strong>${escapeHtml(a.action)}</strong>
-            <div class="small muted">${escapeHtml(a.target || "—")} • <span class="mono">${escapeHtml(a.source)}</span></div>
-          </div>
-          <span class="small muted mono">${escapeHtml(a.created_at)}</span>
+    container.innerHTML = items.map((a) => `
+      <div class="list-item">
+        <div>
+          <strong>${escapeHtml(a.action)}</strong>
+          <div class="small muted">${escapeHtml(a.target || "—")} | <span class="mono">${escapeHtml(a.source)}</span></div>
         </div>
-      `
-      )
-      .join("");
+        <span class="small muted mono">${escapeHtml(a.created_at)}</span>
+      </div>
+    `).join("");
   }
 
   async function loadActivity() {
@@ -642,9 +726,7 @@
       });
       const data = await api(`/api/activity?${params.toString()}`);
       renderActivityList($("activity-list"), data.activities || []);
-    } catch (err) {
-      showToast(err.message);
-    }
+    } catch (err) { showToast(err.message); }
   }
 
   async function loadSettings() {
@@ -657,41 +739,246 @@
       $("set-refresh").value = s.auto_refresh_sec || 30;
       $("set-filter").value = s.default_device_filter || "all";
       $("set-sort").value = s.default_sort || "status";
-
-      const isAdmin = Boolean(data.is_admin);
-      $("admin-settings-card").classList.toggle("hidden", !isAdmin);
-      $("admin-gift-card").classList.toggle("hidden", !isAdmin);
-      if (isAdmin && data.admin_controls) {
-        $("set-maintenance").checked = Boolean(data.admin_controls.maintenance_mode);
-        $("set-captcha").checked = Boolean(data.admin_controls.captcha_enabled);
-      }
-    } catch (err) {
-      showToast(err.message);
-    }
+    } catch (err) { showToast(err.message); }
   }
 
   async function saveSettings(evt) {
     evt.preventDefault();
-    const payload = {
-      settings: {
-        notifications_enabled: $("set-notif").checked,
-        compact_cards: $("set-compact").checked,
-        auto_refresh_sec: Number($("set-refresh").value) || 30,
-        default_device_filter: $("set-filter").value,
-        default_sort: $("set-sort").value,
-      },
-    };
-    if (state.user && state.user.is_admin) {
-      payload.admin_controls = {
-        maintenance_mode: $("set-maintenance").checked,
-        captcha_enabled: $("set-captcha").checked,
-      };
-    }
     try {
-      const res = await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+      const res = await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          settings: {
+            notifications_enabled: $("set-notif").checked,
+            compact_cards: $("set-compact").checked,
+            auto_refresh_sec: Number($("set-refresh").value) || 30,
+            default_device_filter: $("set-filter").value,
+            default_sort: $("set-sort").value,
+          },
+        }),
+      });
       state.settings = res.settings;
       setupAutoRefresh(res.settings.auto_refresh_sec);
       showToast("Settings saved");
+    } catch (err) { showToast(err.message); }
+  }
+
+  // ---------------- ADMIN PANEL ----------------
+  function switchAdminTab(tab) {
+    state.currentAdminTab = tab;
+    document.querySelectorAll("#admin-tabs .chip").forEach((c) => {
+      c.classList.toggle("active", c.dataset.admintab === tab);
+    });
+    document.querySelectorAll(".admin-tab-pane").forEach((p) => {
+      p.classList.toggle("hidden", p.id !== `admintab-${tab}`);
+    });
+    loadAdminTab(tab);
+  }
+
+  async function loadAdminPanel() {
+    if (!(state.user && state.user.is_admin)) return;
+    await loadAdminTab(state.currentAdminTab || "overview");
+  }
+
+  async function loadAdminTab(tab) {
+    try {
+      if (tab === "overview") {
+        const res = await api("/api/admin/overview");
+        const ov = res.overview;
+        const sys = res.system;
+        $("adm-users-total").textContent = ov.users_total;
+        $("adm-devices-online").textContent = ov.consented_online;
+        $("adm-pending-fb").textContent = ov.pending_firebase_devices;
+        $("adm-channels-total").textContent = ov.channels_count;
+        $("adm-maintenance").checked = Boolean(sys.maintenance_mode);
+        $("adm-captcha").checked = Boolean(sys.captcha_enabled);
+        $("adm-threshold").value = sys.online_threshold_sec || 180;
+        $("adm-health-kv").innerHTML = `
+          <div><span class="muted">Database</span><strong class="${sys.db_ok ? "text-green" : "text-red"}">${escapeHtml(sys.db_backend)} (${sys.db_ok ? "Healthy" : "Error"})</strong></div>
+          <div><span class="muted">Service Mode</span><strong class="mono">${escapeHtml(sys.mode)}</strong></div>
+          <div><span class="muted">Bot Polling</span><strong>${sys.bot_running ? "Running" : escapeHtml(sys.bot_status)}</strong></div>
+          <div><span class="muted">HTTPS Mini App URL</span><strong>${sys.webapp_url_configured ? "Configured" : "Not Set"}</strong></div>
+          <div><span class="muted">Active Sessions</span><strong>${ov.active_sessions}</strong></div>
+        `;
+      } else if (tab === "users") {
+        const res = await api("/api/admin/users");
+        const users = res.users || [];
+        $("adm-users-list").innerHTML = users.map((u) => `
+          <div class="list-item">
+            <div>
+              <strong>${escapeHtml(u.first_name)} ${u.username ? `(@${escapeHtml(u.username)})` : ""}</strong>
+              <div class="small muted mono">ID ${u.user_id} | Role: ${escapeHtml(u.role)} | Access: ${escapeHtml(u.remaining_label)}</div>
+            </div>
+            ${u.is_root_admin ? `<span class="pill">ROOT</span>` : `<button class="btn btn-ghost btn-sm toggle-role-btn" data-uid="${u.user_id}" data-next="${u.is_admin ? "user" : "admin"}" type="button">${u.is_admin ? "Demote" : "Make Admin"}</button>`}
+          </div>
+        `).join("") || `<div class="muted small">No users yet.</div>`;
+        $("adm-users-list").querySelectorAll(".toggle-role-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/admin/users/${btn.dataset.uid}/role`, {
+                method: "PATCH",
+                body: JSON.stringify({ role: btn.dataset.next }),
+              });
+              showToast("Role updated");
+              loadAdminTab("users");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+      } else if (tab === "devices") {
+        const [fbRes, devRes] = await Promise.all([
+          api("/api/admin/firebases"),
+          api("/api/admin/devices"),
+        ]);
+        const fbs = fbRes.firebases || [];
+        const perFb = fbRes.per_fb || {};
+        $("adm-firebases-list").innerHTML = fbs.length
+          ? fbs.map((f, idx) => {
+              const counts = perFb[f.tag] || { online: 0, offline: 0 };
+              return `
+                <div class="list-item">
+                  <div>
+                    <strong>${escapeHtml(f.tag)}</strong>
+                    <div class="small muted">Online ${counts.online || 0} / Offline ${counts.offline || 0}</div>
+                  </div>
+                  <button class="btn btn-danger btn-sm del-fb-btn" data-idx="${idx}" type="button">Remove</button>
+                </div>
+              `;
+            }).join("")
+          : `<div class="muted small">No Firebase URLs connected.</div>`;
+        $("adm-firebases-list").querySelectorAll(".del-fb-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/admin/firebases/${btn.dataset.idx}`, { method: "DELETE" });
+              showToast("Firebase removed");
+              loadAdminTab("devices");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+
+        const cands = devRes.candidates || [];
+        $("adm-candidates-list").innerHTML = cands.length
+          ? cands.map((c) => `
+              <div class="list-item">
+                <div>
+                  <strong>${escapeHtml(c.name)}</strong>
+                  <div class="small muted mono">${escapeHtml(c.device_key)} | ${c.online ? "ONLINE" : "OFFLINE"}</div>
+                </div>
+                <button class="btn btn-primary btn-sm approve-one-fb-btn" data-key="${escapeHtml(c.device_key)}" type="button">Approve Consent</button>
+              </div>
+            `).join("")
+          : `<div class="muted small">No pending Firebase devices.</div>`;
+        $("adm-candidates-list").querySelectorAll(".approve-one-fb-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api("/api/admin/devices/approve-firebase", {
+                method: "POST",
+                body: JSON.stringify({ consent_confirmed: true, device_keys: [btn.dataset.key] }),
+              });
+              showToast("Device consent approved");
+              loadAdminTab("devices");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+
+        const devs = devRes.devices || [];
+        $("adm-devices-list").innerHTML = devs.length
+          ? devs.map((d) => `
+              <div class="list-item">
+                <div>
+                  <strong>${escapeHtml(d.name)}</strong>
+                  <div class="small muted mono">${escapeHtml(d.device_uid)} | ${d.online ? "ONLINE" : "OFFLINE"} | Consent: ${d.consent_granted ? "Yes" : "No"}</div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-ghost btn-sm toggle-consent-btn" data-key="${escapeHtml(d.device_key)}" data-next="${!d.consent_granted}" type="button">${d.consent_granted ? "Revoke" : "Grant"}</button>
+                  <button class="btn btn-danger btn-sm del-dev-btn" data-key="${escapeHtml(d.device_key)}" type="button">Delete</button>
+                </div>
+              </div>
+            `).join("")
+          : `<div class="muted small">No enrolled devices yet.</div>`;
+        $("adm-devices-list").querySelectorAll(".toggle-consent-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/devices/${encodeURIComponent(btn.dataset.key)}/consent`, {
+                method: "PATCH",
+                body: JSON.stringify({ consent_granted: btn.dataset.next === "true" }),
+              });
+              showToast("Consent updated");
+              loadAdminTab("devices");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        $("adm-devices-list").querySelectorAll(".del-dev-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/admin/devices/${encodeURIComponent(btn.dataset.key)}`, { method: "DELETE" });
+              showToast("Device deleted");
+              loadAdminTab("devices");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+      } else if (tab === "channels") {
+        const res = await api("/api/admin/channels");
+        const chs = res.channels || [];
+        $("adm-channels-list").innerHTML = chs.length
+          ? chs.map((c) => `
+              <div class="list-item">
+                <div>
+                  <strong>${escapeHtml(c.title)} ${c.is_default ? "(Default)" : ""}</strong>
+                  <div class="small muted mono">${escapeHtml(c.chat_id)} | ${c.is_private ? "Private" : "Public"} | Bot: ${c.bot_verified ? "Verified" : "Unverified"}</div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-ghost btn-sm verify-ch-btn" data-id="${c.id}" type="button">Verify</button>
+                  ${c.is_default ? "" : `<button class="btn btn-ghost btn-sm def-ch-btn" data-id="${c.id}" type="button">Set Default</button>`}
+                  <button class="btn btn-danger btn-sm del-ch-btn" data-id="${c.id}" type="button">Remove</button>
+                </div>
+              </div>
+            `).join("")
+          : `<div class="muted small">No force-subscription channels configured.</div>`;
+        $("adm-channels-list").querySelectorAll(".verify-ch-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const r = await api(`/api/admin/channels/${btn.dataset.id}/verify`, { method: "POST" });
+              showToast(r.check.verified ? "Bot permissions verified" : (r.check.error || "Bot lacks admin check permissions"));
+              loadAdminTab("channels");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        $("adm-channels-list").querySelectorAll(".def-ch-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/admin/channels/${btn.dataset.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({ is_default: true }),
+              });
+              showToast("Default channel updated");
+              loadAdminTab("channels");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+        $("adm-channels-list").querySelectorAll(".del-ch-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await api(`/api/admin/channels/${btn.dataset.id}`, { method: "DELETE" });
+              showToast("Channel removed");
+              loadAdminTab("channels");
+            } catch (err) { showToast(err.message); }
+          };
+        });
+      } else if (tab === "audit") {
+        const res = await api("/api/admin/audit-logs");
+        const logs = res.audit_logs || [];
+        $("adm-audit-list").innerHTML = logs.length
+          ? logs.map((l) => `
+              <div class="list-item">
+                <div>
+                  <strong>${escapeHtml(l.action)}</strong>
+                  <div class="small muted mono">Actor ${escapeHtml(l.actor_user_id ?? "system")} | Target: ${escapeHtml(l.target || "—")}</div>
+                </div>
+                <span class="small muted mono">${escapeHtml(l.created_at)}</span>
+              </div>
+            `).join("")
+          : `<div class="muted small">No audit entries yet.</div>`;
+      }
     } catch (err) {
       showToast(err.message);
     }
@@ -700,10 +987,8 @@
   async function refreshDevicesBackend() {
     try {
       const res = await api("/api/devices/refresh", { method: "POST" });
-      showToast(`Refreshed (${res.pool_online} online in pool)`);
-      if (state.currentScreen === "dashboard") loadDashboard();
-      if (state.currentScreen === "devices") loadDevices();
-      if (state.currentScreen === "stats") loadStats();
+      showToast(`Synced (${res.pool_online} online in pool)`);
+      loadScreenData(state.currentScreen);
     } catch (err) {
       showToast(err.message);
     }
@@ -736,12 +1021,13 @@
       btn.addEventListener("click", () => navigate(btn.dataset.nav));
     });
 
+    $("bot-key-form").onsubmit = authenticateBotKey;
     $("btn-auth-telegram").onclick = authenticateTelegram;
     $("btn-auth-health").onclick = async () => {
       try {
         const res = await api("/api/health");
         setAuthStatus(
-          `Backend online • Token: ${res.bot_token_configured ? "Set" : "Missing"} • HTTPS WebApp: ${res.webapp_https_configured ? "Ready" : "Not set"} • Users: ${res.users_count}`,
+          `Backend online | DB: ${res.db_backend} | Bot: ${res.bot_running ? "Polling" : res.bot_status} | Token: ${res.bot_token_configured ? "Set" : "Missing"}`,
           false
         );
       } catch (err) {
@@ -752,6 +1038,10 @@
     $("btn-dash-refresh").onclick = refreshDevicesBackend;
     $("btn-stats-refresh").onclick = loadStats;
     $("btn-devices-refresh").onclick = refreshDevicesBackend;
+    $("btn-goto-admin-devices").onclick = () => {
+      navigate("admin");
+      switchAdminTab("devices");
+    };
     $("btn-detail-back").onclick = () => navigate("devices", false);
     $("btn-detail-refresh").onclick = loadDeviceDetail;
     $("btn-activity-refresh").onclick = loadActivity;
@@ -780,6 +1070,18 @@
     $("btn-open-enroll").onclick = openEnrollModal;
     $("btn-close-enroll").onclick = () => $("enroll-modal").classList.add("hidden");
     $("enroll-form").onsubmit = submitEnrollForm;
+    $("btn-copy-hb-token").onclick = async () => {
+      const val = $("enroll-issued-token").value;
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast("Heartbeat token copied");
+      } catch (_) {
+        $("enroll-issued-token").select();
+        document.execCommand("copy");
+        showToast("Heartbeat token copied");
+      }
+    };
 
     $("btn-copy-ref").onclick = async () => {
       const val = $("profile-ref-link").value;
@@ -799,15 +1101,32 @@
         await api("/api/notifications/read", { method: "POST", body: JSON.stringify({ all: true }) });
         loadNotifications();
         showToast("All notifications marked read");
-      } catch (err) {
-        showToast(err.message);
-      }
+      } catch (err) { showToast(err.message); }
     };
 
     $("activity-source").onchange = loadActivity;
     $("activity-scope").onchange = loadActivity;
     $("settings-form").onsubmit = saveSettings;
 
+    // Admin events
+    $("btn-admin-refresh").onclick = loadAdminPanel;
+    document.querySelectorAll("#admin-tabs .chip").forEach((chip) => {
+      chip.addEventListener("click", () => switchAdminTab(chip.dataset.admintab));
+    });
+    $("admin-config-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/admin/config", {
+          method: "PUT",
+          body: JSON.stringify({
+            maintenance_mode: $("adm-maintenance").checked,
+            captcha_enabled: $("adm-captcha").checked,
+            online_threshold_sec: Number($("adm-threshold").value) || 180,
+          }),
+        });
+        showToast("System configuration saved");
+      } catch (err) { showToast(err.message); }
+    };
     $("gift-form").onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -820,9 +1139,46 @@
         });
         showToast(`Gifted +${res.hours}h to ${res.gifted_count} user(s)`);
         $("gift-form").reset();
-      } catch (err) {
-        showToast(err.message);
-      }
+      } catch (err) { showToast(err.message); }
+    };
+    $("adm-firebase-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/admin/firebases", {
+          method: "POST",
+          body: JSON.stringify({ url: $("adm-fb-url").value.trim() }),
+        });
+        $("adm-fb-url").value = "";
+        showToast("Firebase panel added and synced");
+        loadAdminTab("devices");
+      } catch (err) { showToast(err.message); }
+    };
+    $("btn-adm-approve-all-fb").onclick = async () => {
+      try {
+        const res = await api("/api/admin/devices/approve-firebase", {
+          method: "POST",
+          body: JSON.stringify({ consent_confirmed: true }),
+        });
+        showToast(`Approved ${res.enrolled_count} Firebase device(s)`);
+        loadAdminTab("devices");
+      } catch (err) { showToast(err.message); }
+    };
+    $("adm-channel-form").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/admin/channels", {
+          method: "POST",
+          body: JSON.stringify({
+            chat_id: $("adm-ch-id").value.trim(),
+            title: $("adm-ch-title").value.trim(),
+            invite_link: $("adm-ch-invite").value.trim(),
+            is_default: $("adm-ch-default").checked,
+          }),
+        });
+        $("adm-channel-form").reset();
+        showToast("Channel added");
+        loadAdminTab("channels");
+      } catch (err) { showToast(err.message); }
     };
 
     $("btn-confirm-logout").onclick = async () => {
@@ -842,6 +1198,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    hydrateIcons();
     bindEvents();
     checkExistingSession();
   });

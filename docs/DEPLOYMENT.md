@@ -5,9 +5,10 @@
 All project files live inside `/storage/emulated/0/KohliOTPPanel/`:
 
 - `backend/runner.py` — Unified `asyncio` entrypoint (`python -m backend.runner`) that runs **both** the `aiohttp` Mini App backend (`0.0.0.0:$PORT`) and the supervised Telegram bot from `hellootp(1).py` in **one Render Web Service**.
-- `hellootp(1).py` — Existing Telegram bot (`build_application`, `start_bot_async`, `stop_bot_async`, `/start`, `/panel`, `/admin`, `OPEN PANEL` `WebAppInfo` button).
+- `hellootp(1).py` — Existing Telegram bot (`build_application`, `start_bot_async`, `stop_bot_async`, `/start`, `/panel`, `/loginkey`, `/profile`, `/status`, `/help`, `/admin`, `OPEN PANEL` `WebAppInfo` button).
+- `config/premium_emoji_ids.py` — Owner-configured Telegram custom emoji IDs (`<tg-emoji>` with safe fallback).
 - `hellootp(1).py.bak` — Backup of the original bot source file (ignored by git).
-- `backend/` — `aiohttp` REST API, Telegram `initData` HMAC authentication, Firebase metadata sync, and `/api/health` endpoint.
+- `backend/` — `aiohttp` REST API, Telegram `initData` HMAC + Bot Login Key authentication (`POST /api/auth/bot-key`), authenticated device heartbeat (`POST /api/devices/heartbeat`), Firebase metadata sync, full `/api/admin/*` endpoints, and `/api/health`.
 - `database/` — `KohliDatabase`:
   - **Production (Render):** Uses PostgreSQL (`DATABASE_URL`) via `pg8000` with `REQUIRE_POSTGRES=true` (no SQLite fallback) and a `polling_locks` lease table to prevent duplicate bot polling during rolling deploys.
   - **Local / Termux:** Falls back to SQLite WAL (`DB_PATH`) when `DATABASE_URL` is unset.
@@ -33,7 +34,7 @@ All project files live inside `/storage/emulated/0/KohliOTPPanel/`:
    - Confirm `"ok": true`, `"mode": "combined"`, `"db_backend": "postgresql"`, `"bot_token_configured": true`, `"webapp_https_configured": true`, and `"bot_running": true`.
 7. Configure `@BotFather`:
    - `/mybots` → select your bot → **Bot Settings → Menu Button** → set URL to `https://<your-service>.onrender.com`.
-   - Test `/start` and `/panel` in Telegram and tap **`🚀 OPEN PANEL`**.
+   - Test `/start`, `/panel`, and `/loginkey` in Telegram, tap **OPEN PANEL** (or sign in using the one-time Bot Login Key), and verify Admin Panel controls (Users, Devices & Firebase consent approval, Public/Private Channels, Audit Logs).
 
 > **Render Free Tier Note:** Render Free Web Services spin down after ~15 minutes without inbound HTTP requests (which pauses bot polling until the next HTTP request wakes the service). For 24/7 uninterrupted bot polling on Render, upgrade `kohli-otp-panel` to a paid Web Service plan (e.g. `starter`).
 

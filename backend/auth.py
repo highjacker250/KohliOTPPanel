@@ -1,12 +1,14 @@
-"""Telegram WebApp initData validation and bot membership verification."""
+"""Telegram WebApp initData validation, channel checks, and rate limiting."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from collections import defaultdict, deque
+from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl
 
 import aiohttp
@@ -14,6 +16,26 @@ import aiohttp
 
 class InitDataError(ValueError):
     """Raised when Telegram WebApp initData fails validation."""
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe in-memory sliding-window rate limiter."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: Dict[str, Deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, *, limit: int, window_seconds: int) -> bool:
+        now = time.monotonic()
+        cutoff = now - max(1, window_seconds)
+        with self._lock:
+            q = self._buckets[key]
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
 
 
 def validate_telegram_init_data(
@@ -91,7 +113,7 @@ async def check_telegram_channels_membership(
     user_id: int,
     channels: List[Dict[str, Any]],
 ) -> Tuple[bool, List[Dict[str, Any]]]:
-    """Verify user membership in required Telegram channels via Bot API."""
+    """Verify user membership in required channels without exposing private invite links."""
     if not channels or not bot_token:
         return True, []
 
@@ -100,19 +122,68 @@ async def check_telegram_channels_membership(
     timeout = aiohttp.ClientTimeout(total=8)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for ch in channels:
-            chat_id = ch.get("id")
+            chat_id = ch.get("chat_id") or ch.get("id")
             if not chat_id:
                 continue
+            is_private = bool(ch.get("is_private"))
+            safe_ch = {
+                "id": chat_id,
+                "label": ch.get("title") or ch.get("label") or chat_id,
+                "is_private": is_private,
+                "url": "" if is_private else (ch.get("url") or ch.get("invite_link") or ""),
+            }
             url = f"https://api.telegram.org/bot{bot_token}/getChatMember"
             try:
                 async with session.get(url, params={"chat_id": chat_id, "user_id": user_id}) as resp:
                     payload = await resp.json()
                     status = ((payload.get("result") or {}).get("status") or "").lower()
                     if not payload.get("ok") or status not in allowed_statuses:
-                        unjoined.append(ch)
+                        unjoined.append(safe_ch)
             except Exception:
-                unjoined.append(ch)
+                unjoined.append(safe_ch)
     return len(unjoined) == 0, unjoined
+
+
+async def verify_bot_channel_access(bot_token: str, chat_id: str) -> Dict[str, Any]:
+    """Verify the bot can inspect a public or private Telegram channel."""
+    if not bot_token:
+        return {"ok": False, "verified": False, "error": "BOT_TOKEN not configured."}
+    timeout = aiohttp.ClientTimeout(total=8)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"https://api.telegram.org/bot{bot_token}/getChat",
+                params={"chat_id": chat_id},
+            ) as resp:
+                chat_payload = await resp.json()
+            if not chat_payload.get("ok"):
+                return {
+                    "ok": False,
+                    "verified": False,
+                    "error": chat_payload.get("description") or "Bot cannot access channel.",
+                }
+            chat = chat_payload.get("result") or {}
+            async with session.get(f"https://api.telegram.org/bot{bot_token}/getMe") as resp_me:
+                me_payload = await resp_me.json()
+            bot_id = ((me_payload.get("result") or {}).get("id")) if me_payload.get("ok") else None
+            bot_can_check = False
+            if bot_id:
+                async with session.get(
+                    f"https://api.telegram.org/bot{bot_token}/getChatMember",
+                    params={"chat_id": chat_id, "user_id": bot_id},
+                ) as resp_m:
+                    m_payload = await resp_m.json()
+                    status = ((m_payload.get("result") or {}).get("status") or "").lower()
+                    bot_can_check = bool(m_payload.get("ok") and status in {"administrator", "creator"})
+            return {
+                "ok": True,
+                "verified": bot_can_check,
+                "title": chat.get("title") or chat_id,
+                "username": chat.get("username") or "",
+                "type": chat.get("type") or "",
+            }
+    except Exception as exc:
+        return {"ok": False, "verified": False, "error": str(exc)}
 
 
 async def fetch_bot_username(bot_token: str) -> str:

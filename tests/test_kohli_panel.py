@@ -70,6 +70,8 @@ class TestBotModuleIntegration(unittest.TestCase):
         self.assertIn("WebAppInfo", src)
         self.assertIn("SETTINGS.bot_token", src)
         self.assertNotIn("9266271785:AAHgSb9F7AV-WtRQdTs-01FutY0Kc0O9Rmk", src)
+        self.assertNotIn("generate_number_callback", src)
+        self.assertNotIn("_sms_monitor_loop", src)
 
     def test_bot_import_open_panel_button_and_db_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,13 +94,23 @@ class TestBotModuleIntegration(unittest.TestCase):
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
 
+                self.assertFalse(hasattr(mod, "generate_number_callback"))
+                self.assertFalse(hasattr(mod, "_sms_monitor_loop"))
+                self.assertTrue(hasattr(mod, "login_key_cmd"))
+                self.assertTrue(hasattr(mod, "profile_cmd"))
+                self.assertTrue(hasattr(mod, "status_cmd"))
+                self.assertTrue(hasattr(mod, "help_cmd"))
+
                 btn = mod.open_panel_button()
                 self.assertIsNotNone(btn.web_app)
                 self.assertEqual(btn.web_app.url, "https://kohli-panel.trycloudflare.com")
 
                 kb = mod.connect_inline_kb()
-                self.assertEqual(len(kb.inline_keyboard), 2)
+                self.assertEqual(len(kb.inline_keyboard), 4)
                 self.assertIsNotNone(kb.inline_keyboard[0][0].web_app)
+
+                admin_connect_kb = mod.connect_inline_kb(8912420883)
+                self.assertEqual(len(admin_connect_kb.inline_keyboard), 5)
 
                 admin_kb = mod.admin_panel_kb()
                 self.assertIsNotNone(admin_kb.inline_keyboard[0][0].web_app)
@@ -108,12 +120,68 @@ class TestBotModuleIntegration(unittest.TestCase):
                 self.assertIsNotNone(synced_user)
                 self.assertTrue(synced_user["has_access"])
 
-                # Verify Mini App -> Bot bidirectional sync
+                # Verify Bot -> DB login key generation
+                key_rec = mod.shared_db.create_login_key(5555, ttl_seconds=120)
+                self.assertTrue(key_rec["key"].startswith("KOT-"))
+
+                # Verify Mini App -> Bot bidirectional sync (flags + channels)
                 mod.shared_db.set_bot_state("maintenance_mode", {"enabled": True})
                 mod.shared_db.grant_user_access(7777, 1800)
+                mod.shared_db.upsert_channel(
+                    chat_id="@kohli_test_pub",
+                    title="Kohli Public",
+                    is_private=False,
+                    is_default=True,
+                    bot_verified=True,
+                )
                 mod._sync_runtime_flags_from_db()
                 self.assertTrue(mod.maintenance_mode)
                 self.assertGreater(mod.get_remaining_seconds(7777), 0)
+                active_chs = mod._load_required_channels()
+                self.assertTrue(any(c["id"] == "@kohli_test_pub" for c in active_chs))
+
+                # Verify Bot API 10.1-10.3 Rich HTML builders & fallback
+                welcome_rich = mod.build_welcome_rich_html("Kohli", 5555)
+                self.assertIn("<h2>", welcome_rich)
+                self.assertIn("<tg-slideshow>", welcome_rich)
+                self.assertIn("<blockquote expandable>", welcome_rich)
+
+                mod.shared_db.upsert_channel(
+                    chat_id="-100888777666",
+                    title="VIP Private",
+                    is_private=True,
+                    invite_link="https://t.me/+SecretRichPrivate",
+                    is_default=False,
+                )
+                profile_rich = mod.build_profile_rich_html(5555, "Kohli")
+                self.assertIn("VIP Private", profile_rich)
+                self.assertNotIn("SecretRichPrivate", profile_rich)
+
+                key_rich = mod.build_login_key_rich_html(key_rec["key"])
+                self.assertIn(key_rec["key"], key_rich)
+                self.assertIn("<blockquote expandable>", key_rich)
+                self.assertIn("<h3>", mod.build_status_rich_html())
+                self.assertIn("<h3>", mod.build_help_rich_html(False))
+
+                # Verify _send_rich_html retries without <tg-emoji> and falls back cleanly
+                import asyncio as _asyncio
+                from unittest.mock import AsyncMock, patch as _patch
+
+                class DummyBot:
+                    token = TEST_BOT_TOKEN
+
+                with _patch.object(mod, "_call_bot_api_json", new=AsyncMock(side_effect=[RuntimeError("no emoji"), {"ok": True}])) as mock_api:
+                    res = _asyncio.run(mod._send_rich_html(DummyBot(), 5555, welcome_rich, reply_markup=kb))
+                    self.assertEqual(mock_api.await_count, 2)
+                    self.assertEqual(res, {"ok": True})
+
+                with _patch.object(mod, "_call_bot_api_json", new=AsyncMock(side_effect=RuntimeError("rich unsupported"))), _patch.object(
+                    mod, "_safe_send_html", new=AsyncMock(return_value="fallback_ok")
+                ) as mock_fb:
+                    res_fb = _asyncio.run(mod._send_rich_html(DummyBot(), 5555, welcome_rich, fallback_html="<b>Plain</b>"))
+                    self.assertEqual(res_fb, "fallback_ok")
+                    mock_fb.assert_awaited_once()
+
                 mod.shared_db.close()
             finally:
                 for k, v in old_env.items():
@@ -124,9 +192,10 @@ class TestBotModuleIntegration(unittest.TestCase):
 
 
 class TestProductionReadiness(unittest.TestCase):
-    def test_backup_exists_and_frontend_has_no_secrets(self):
+    def test_backup_exists_and_frontend_has_no_secrets_or_emojis(self):
         self.assertTrue((PROJECT_ROOT / "hellootp(1).py.bak").is_file())
         frontend_dir = PROJECT_ROOT / "frontend"
+        forbidden_emojis = ("📱", "🔥", "👑", "⚠", "✅", "❌", "🔐", "📊", "🤖", "🎉", "💬")
         for fpath in frontend_dir.iterdir():
             if not fpath.is_file():
                 continue
@@ -134,7 +203,19 @@ class TestProductionReadiness(unittest.TestCase):
             self.assertNotIn("BOT_TOKEN", content)
             self.assertNotIn("9266271785", content)
             self.assertNotIn("AAHgSb9", content)
-            self.assertNotIn("firebaseio.com", content)
+            self.assertNotIn("trycloudflare.com", content)
+            cleaned = content.replace("https://xxx-default-rtdb.firebaseio.com", "")
+            self.assertNotIn("firebaseio.com", cleaned)
+            for em in forbidden_emojis:
+                self.assertNotIn(em, content, f"Emoji {em!r} leaked into {fpath.name}")
+
+        index_html = (frontend_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (frontend_dir / "app.js").read_text(encoding="utf-8")
+        styles_css = (frontend_dir / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("bot-key-form", index_html)
+        self.assertIn("screen-admin", index_html)
+        self.assertIn("<svg", app_js)
+        self.assertIn("prefers-reduced-motion", styles_css)
 
     def test_database_persistence_across_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -581,6 +662,313 @@ class TestCombinedRunner(unittest.IsolatedAsyncioTestCase):
                         os.environ.pop(k, None)
                     else:
                         os.environ[k] = v
+
+
+class TestPremiumEmojiIds(unittest.TestCase):
+    def test_owner_pool_and_helpers(self):
+        from config.premium_emoji_ids import (
+            OWNER_CUSTOM_EMOJI_POOL,
+            PREMIUM_EMOJI_IDS,
+            is_valid_emoji_id,
+            strip_tg_emoji_tags,
+            tg_emoji,
+        )
+
+        self.assertEqual(len(OWNER_CUSTOM_EMOJI_POOL), 50)
+        self.assertEqual(len(set(OWNER_CUSTOM_EMOJI_POOL)), 50)
+        self.assertEqual(len(PREMIUM_EMOJI_IDS), 50)
+        for eid in OWNER_CUSTOM_EMOJI_POOL:
+            self.assertTrue(is_valid_emoji_id(eid))
+        self.assertFalse(is_valid_emoji_id("abc"))
+        self.assertFalse(is_valid_emoji_id("123"))
+
+        rendered = tg_emoji("KEY_LOGIN", fallback="*")
+        self.assertIn("<tg-emoji emoji-id=", rendered)
+        self.assertEqual(strip_tg_emoji_tags(rendered), "*")
+
+
+class TestFirebaseSyncAndDevices(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_retries_dedup_and_preserves_phoneless_devices(self):
+        from unittest.mock import patch
+        import aiohttp
+        from backend.firebase_sync import normalize_firebase_url, refresh_firebase_metadata
+
+        self.assertEqual(
+            normalize_firebase_url("https://demo-app.firebaseio.com/.json"),
+            "https://demo-app.firebaseio.com",
+        )
+
+        calls = {"count": 0}
+
+        class FakeResp:
+            status = 200
+
+            def __init__(self, payload: dict):
+                self._payload = payload
+
+            async def json(self, content_type=None):
+                return self._payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        def fake_get(self_session, url, *args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise aiohttp.ClientError("transient network hiccup")
+            return FakeResp(
+                {
+                    "dev_no_phone": {
+                        "deviceName": "Xiaomi Poco",
+                        "online": True,
+                        "battery": 84,
+                        "network": "WiFi",
+                        "messages": [{"body": "OTP 999999 should NEVER be stored"}],
+                    },
+                    "dev_with_phone": {
+                        "model": "Pixel 8",
+                        "mob": "+919876543210",
+                        "status": "online",
+                        "otp": "123456",
+                    },
+                }
+            )
+
+        with patch("backend.firebase_sync.FB_RETRY_BACKOFF", 0.01), patch.object(
+            aiohttp.ClientSession, "get", new=fake_get
+        ):
+            result = await refresh_firebase_metadata(
+                [
+                    {"url": "https://demo-app.firebaseio.com", "tag": "FB1"},
+                    {"url": "https://demo-app.firebaseio.com/", "tag": "FB1_DUP"},
+                ]
+            )
+
+        self.assertEqual(calls["count"], 2)  # 1 failed + 1 retry succeeded; duplicate URL skipped
+        self.assertEqual(result["online_count"], 2)
+        self.assertIn("FB1|dev_no_phone", result["devices"])
+        self.assertIn("FB1|dev_with_phone", result["devices"])
+        dev1 = result["devices"]["FB1|dev_no_phone"]
+        self.assertTrue(dev1["online"])
+        self.assertEqual(dev1["phone"], "")
+        self.assertNotIn("messages", dev1["raw"])
+        self.assertNotIn("otp", result["devices"]["FB1|dev_with_phone"]["raw"])
+
+
+class TestUpgradedFeaturesAPI(AioHTTPTestCase):
+    async def get_application(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        root = Path(self.tmpdir.name)
+        atomic_write_json(root / "bot_users.json", [8912420883, 2002])
+        atomic_write_json(
+            root / "referrals.json",
+            {
+                "2002": {
+                    "access_expires_at": time.time() + 7200,
+                    "referrals": [],
+                    "referred_by": None,
+                    "referral_count": 0,
+                }
+            },
+        )
+        atomic_write_json(root / "force_join_channels.json", [])
+        atomic_write_json(root / "maintenance_mode.json", {"enabled": False})
+        atomic_write_json(root / "captcha_state.json", {"enabled": True})
+        atomic_write_json(root / "global_firebases.json", [{"url": "https://demo.firebaseio.com", "tag": "FB1"}])
+        atomic_write_json(
+            root / "global_devices_cache.json",
+            {
+                "devices": {
+                    "FB1|phoneless_live": {
+                        "name": "OnePlus Nord",
+                        "phone": "",
+                        "online": True,
+                        "fb_tag": "FB1",
+                        "real_cid": "phoneless_live",
+                        "raw": {"battery": "91%", "network": "WiFi", "online": True},
+                    }
+                },
+                "online_count": 1,
+                "raw_online_count": 1,
+                "offline_count": 0,
+                "per_fb": {"FB1": {"online": 1, "offline": 0}},
+                "updated_at": "2026-12-06 10:00:00",
+            },
+        )
+        self.settings = Settings(
+            bot_token=TEST_BOT_TOKEN,
+            admin_ids=[8912420883],
+            webapp_url="https://example.trycloudflare.com",
+            database_url="",
+            miniapp_host="127.0.0.1",
+            miniapp_port=8080,
+            session_ttl_seconds=3600,
+            init_data_max_age_seconds=600,
+            db_path=root / "upgrade_test.db",
+            data_dir=root,
+            referral_hours=3,
+            allowed_origins=[],
+            welcome_image_url="",
+        )
+        self.db = KohliDatabase(self.settings.db_path, data_dir=root, admin_ids=self.settings.admin_ids)
+        return create_app(settings=self.settings, db=self.db, frontend_dir=PROJECT_ROOT / "frontend")
+
+    async def tearDownAsync(self):
+        await super().tearDownAsync()
+        self.db.close()
+        self.tmpdir.cleanup()
+
+    async def test_bot_login_key_heartbeat_and_admin_controls(self):
+        # 1. Bot-issued single-use login key
+        key_rec = self.db.create_login_key(2002, ttl_seconds=300)
+        key_login = await self.client.post("/api/auth/bot-key", json={"key": key_rec["key"]})
+        self.assertEqual(key_login.status, 200)
+        user_token = (await key_login.json())["token"]
+        user_hdr = {"Authorization": f"Bearer {user_token}"}
+
+        # Reusing single-use key must fail
+        reuse = await self.client.post("/api/auth/bot-key", json={"key": key_rec["key"]})
+        self.assertEqual(reuse.status, 401)
+
+        # 2. Device enrollment issues unique device_uid & one-time heartbeat_token
+        enroll = await self.client.post(
+            "/api/devices/enroll",
+            headers=user_hdr,
+            json={
+                "device_id": "hb-dev-1",
+                "panel_tag": "FB1",
+                "name": "Galaxy A55",
+                "battery": "70%",
+                "online": False,
+                "consent_granted": True,
+            },
+        )
+        self.assertEqual(enroll.status, 201)
+        enroll_data = await enroll.json()
+        dev_uid = enroll_data["device"]["device_uid"]
+        hb_token = enroll_data["device"]["heartbeat_token"]
+        self.assertTrue(dev_uid.startswith("DEV-"))
+        self.assertTrue(hb_token.startswith("HB-"))
+
+        # Invalid heartbeat token rejected
+        bad_hb = await self.client.post(
+            "/api/devices/heartbeat",
+            json={"device_uid": dev_uid, "heartbeat_token": "HB-WRONG"},
+        )
+        self.assertEqual(bad_hb.status, 401)
+
+        # Valid heartbeat switches device ONLINE and updates battery
+        good_hb = await self.client.post(
+            "/api/devices/heartbeat",
+            json={"device_uid": dev_uid, "heartbeat_token": hb_token, "battery": "95%"},
+        )
+        self.assertEqual(good_hb.status, 200)
+        good_hb_data = await good_hb.json()
+        self.assertTrue(good_hb_data["device"]["online"])
+        self.assertEqual(good_hb_data["device"]["battery"], "95%")
+
+        # Simulate stale heartbeat past threshold -> automatic OFFLINE
+        with self.db._lock:
+            self.db._exec(
+                "UPDATE enrolled_devices SET last_heartbeat_epoch = ?, online_threshold_sec = 60 WHERE device_uid = ?",
+                (time.time() - 120, dev_uid),
+            )
+        devs_after_timeout = await (await self.client.get("/api/devices", headers=user_hdr)).json()
+        matched = [d for d in devs_after_timeout["devices"] if d["device_uid"] == dev_uid]
+        self.assertEqual(len(matched), 1)
+        self.assertFalse(matched[0]["online"])
+
+        # 3. Non-admin blocked from admin endpoints
+        for path in ("/api/admin/overview", "/api/admin/users", "/api/admin/channels", "/api/admin/audit-logs"):
+            self.assertEqual((await self.client.get(path, headers=user_hdr)).status, 403)
+
+        # 4. Admin session & full Admin Panel API flows
+        admin_key = self.db.create_login_key(8912420883, ttl_seconds=300)
+        adm_login = await self.client.post("/api/auth/bot-key", json={"key": admin_key["key"]})
+        self.assertEqual(adm_login.status, 200)
+        adm_hdr = {"Authorization": f"Bearer {(await adm_login.json())['token']}"}
+
+        # Admin approves Firebase devices consent -> phoneless device becomes visible & online
+        approve_fb = await self.client.post(
+            "/api/admin/devices/approve-firebase",
+            headers=adm_hdr,
+            json={"device_keys": ["FB1|phoneless_live"], "consent_confirmed": True, "consent_scope": "shared_pool"},
+        )
+        self.assertEqual(approve_fb.status, 200)
+        self.assertEqual((await approve_fb.json())["enrolled_count"], 1)
+        dev_list = await (await self.client.get("/api/admin/devices", headers=adm_hdr)).json()
+        self.assertTrue(any(d["device_key"] == "FB1|phoneless_live" and d["online"] for d in dev_list["devices"]))
+
+        # Public & Private Channels + Default override + private invite link masking
+        ch_pub = await self.client.post(
+            "/api/admin/channels",
+            headers=adm_hdr,
+            json={"chat_id": "@kohli_public_ch", "title": "Public Ch", "is_default": True},
+        )
+        self.assertEqual(ch_pub.status, 201)
+
+        ch_priv = await self.client.post(
+            "/api/admin/channels",
+            headers=adm_hdr,
+            json={
+                "chat_id": "-100999888777",
+                "title": "Private VIP",
+                "invite_link": "https://t.me/+SecretPrivateInviteXYZ",
+                "is_default": True,
+            },
+        )
+        self.assertEqual(ch_priv.status, 201)
+        priv_ch_id = (await ch_priv.json())["channel"]["id"]
+
+        # Admin sees full invite link; regular user /api/profile has private link masked
+        adm_channels = await (await self.client.get("/api/admin/channels", headers=adm_hdr)).json()
+        self.assertEqual(len(adm_channels["channels"]), 2)
+        priv_row = [c for c in adm_channels["channels"] if c["id"] == priv_ch_id][0]
+        self.assertTrue(priv_row["is_default"])
+        self.assertEqual(priv_row["invite_link"], "https://t.me/+SecretPrivateInviteXYZ")
+
+        prof = await (await self.client.get("/api/profile", headers=user_hdr)).json()
+        priv_prof = [c for c in prof["required_channels"] if c["id"] == priv_ch_id][0]
+        self.assertTrue(priv_prof["invite_link_masked"])
+        self.assertNotIn("SecretPrivateInviteXYZ", priv_prof.get("invite_link", ""))
+
+        # Promote & demote user role
+        promote = await self.client.patch(
+            "/api/admin/users/2002/role",
+            headers=adm_hdr,
+            json={"role": "admin"},
+        )
+        self.assertEqual(promote.status, 200)
+        self.assertEqual((await self.client.get("/api/admin/overview", headers=user_hdr)).status, 200)
+        await self.client.patch("/api/admin/users/2002/role", headers=adm_hdr, json={"role": "user"})
+        self.assertEqual((await self.client.get("/api/admin/overview", headers=user_hdr)).status, 403)
+
+        # Audit logs, health, config, firebases, and device deletion
+        audits = await (await self.client.get("/api/admin/audit-logs", headers=adm_hdr)).json()
+        self.assertGreaterEqual(len(audits["audit_logs"]), 3)
+
+        adm_health = await self.client.get("/api/admin/health", headers=adm_hdr)
+        self.assertEqual(adm_health.status, 200)
+        self.assertTrue((await adm_health.json())["ok"])
+
+        cfg_put = await self.client.put(
+            "/api/admin/config",
+            headers=adm_hdr,
+            json={"online_threshold_sec": 240, "captcha_enabled": False},
+        )
+        self.assertEqual(cfg_put.status, 200)
+
+        fbs = await (await self.client.get("/api/admin/firebases", headers=adm_hdr)).json()
+        self.assertEqual(len(fbs["firebases"]), 1)
+
+        del_dev = await self.client.delete("/api/admin/devices/FB1%7Cphoneless_live", headers=adm_hdr)
+        self.assertEqual(del_dev.status, 200)
+
+        del_ch = await self.client.delete(f"/api/admin/channels/{priv_ch_id}", headers=adm_hdr)
+        self.assertEqual(del_ch.status, 200)
 
 
 if __name__ == "__main__":

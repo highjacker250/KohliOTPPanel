@@ -1,8 +1,9 @@
-"""Shared PostgreSQL / SQLite WAL database and legacy JSON sync bridge for Kohli OTP."""
+"""Shared PostgreSQL / SQLite WAL repository layer for Kohli OTP Bot and Mini App."""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -10,10 +11,14 @@ import sqlite3
 import ssl
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, unquote, urlparse
+
+
+DEFAULT_ONLINE_THRESHOLD_SEC = 180
 
 
 def utc_now_iso() -> str:
@@ -42,11 +47,15 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-class KohliDatabase:
-    """Unified storage shared by the Telegram bot and Mini App backend.
+def _generate_device_uid() -> str:
+    return f"DEV-{uuid.uuid4().hex[:12].upper()}"
 
-    Uses PostgreSQL when ``database_url`` is configured (recommended for Render
-    multi-service production) and falls back to SQLite WAL locally.
+
+class KohliDatabase:
+    """Authoritative repository shared by the Telegram bot and Mini App backend.
+
+    Uses PostgreSQL when ``database_url`` is configured (required on Render)
+    and falls back to SQLite WAL locally when ``require_postgres`` is False.
     """
 
     def __init__(
@@ -60,7 +69,7 @@ class KohliDatabase:
     ):
         self.db_path = Path(db_path)
         self.data_dir = Path(data_dir) if data_dir else self.db_path.parent.parent
-        self.admin_ids = set(admin_ids or [])
+        self.admin_ids = {int(x) for x in (admin_ids or [])}
         self.database_url = (database_url or "").strip()
         self.is_postgres = self.database_url.startswith(("postgres://", "postgresql://"))
         if require_postgres is None:
@@ -74,7 +83,6 @@ class KohliDatabase:
                 "PostgreSQL DATABASE_URL is required in production; SQLite fallback is disabled."
             )
         self.backend_name = "postgresql" if self.is_postgres else "sqlite"
-        # Disable local JSON mirroring when using remote PostgreSQL across separate containers
         self.mirror_json = (not self.is_postgres) if mirror_json is None else bool(mirror_json)
         self._lock = threading.RLock()
         self._conn = self._connect()
@@ -145,9 +153,7 @@ class KohliDatabase:
         self._conn = self._connect_postgres()
 
     def _adapt_sql(self, sql: str) -> str:
-        if not self.is_postgres:
-            return sql
-        return sql.replace("?", "%s")
+        return sql.replace("?", "%s") if self.is_postgres else sql
 
     def _exec(self, sql: str, params: tuple = ()) -> Any:
         adapted = self._adapt_sql(sql)
@@ -198,6 +204,17 @@ class KohliDatabase:
             except Exception:
                 pass
 
+    def _sqlite_columns(self, table: str) -> set:
+        rows = self._fetchall_dicts(f"PRAGMA table_info({table})")
+        return {str(r["name"]) for r in rows}
+
+    def _add_column_if_missing(self, table: str, column: str, ddl_def: str) -> None:
+        if self.is_postgres:
+            self._exec(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl_def}")
+            return
+        if column not in self._sqlite_columns(table):
+            self._exec(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_def}")
+
     def _init_schema(self) -> None:
         id_type = "SERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
         bigint_type = "BIGINT" if self.is_postgres else "INTEGER"
@@ -237,8 +254,20 @@ class KohliDatabase:
             """,
             "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
             f"""
+            CREATE TABLE IF NOT EXISTS login_keys (
+                key_hash TEXT PRIMARY KEY,
+                user_id {bigint_type} NOT NULL,
+                created_at {float_type} NOT NULL,
+                expires_at {float_type} NOT NULL,
+                used INTEGER DEFAULT 0,
+                used_at {float_type} DEFAULT 0.0
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_login_keys_user ON login_keys(user_id)",
+            f"""
             CREATE TABLE IF NOT EXISTS enrolled_devices (
                 device_key TEXT PRIMARY KEY,
+                device_uid TEXT DEFAULT '',
                 panel_tag TEXT DEFAULT '',
                 device_id TEXT NOT NULL,
                 name TEXT DEFAULT '',
@@ -252,8 +281,37 @@ class KohliDatabase:
                 consent_scope TEXT DEFAULT 'shared_pool',
                 consent_note TEXT DEFAULT '',
                 enrolled_by {bigint_type},
+                heartbeat_token_hash TEXT DEFAULT '',
+                last_heartbeat_epoch {float_type} DEFAULT 0.0,
+                online_threshold_sec INTEGER DEFAULT {DEFAULT_ONLINE_THRESHOLD_SEC},
+                status_source TEXT DEFAULT 'heartbeat',
                 enrolled_at TEXT NOT NULL,
                 last_seen_at TEXT NOT NULL
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS consent_records (
+                id {id_type},
+                device_uid TEXT NOT NULL,
+                device_key TEXT NOT NULL,
+                user_id {bigint_type},
+                action TEXT NOT NULL,
+                scope TEXT DEFAULT 'owner_only',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS channels (
+                id {id_type},
+                chat_id TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                is_private INTEGER DEFAULT 0,
+                invite_link TEXT DEFAULT '',
+                is_default INTEGER DEFAULT 0,
+                bot_verified INTEGER DEFAULT 0,
+                last_checked_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL
             )
             """,
             f"""
@@ -286,6 +344,18 @@ class KohliDatabase:
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_activity_user_time ON activity_logs(user_id, id DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id {id_type},
+                actor_user_id {bigint_type},
+                action TEXT NOT NULL,
+                target TEXT DEFAULT '',
+                details_json TEXT DEFAULT '{{}}',
+                source TEXT DEFAULT 'miniapp',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(id DESC)",
             f"""
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id {bigint_type} PRIMARY KEY,
@@ -326,14 +396,35 @@ class KohliDatabase:
                 self._exec("PRAGMA busy_timeout=5000;")
             for stmt in ddl_statements:
                 self._exec(stmt)
-            self._exec(
-                """
-                INSERT INTO schema_migrations (version, applied_at)
-                VALUES (?, ?)
-                ON CONFLICT(version) DO NOTHING
-                """,
-                (1, utc_now_iso()),
+
+            # Migration v2: add device_uid/heartbeat columns to any pre-existing v1 enrolled_devices
+            self._add_column_if_missing("enrolled_devices", "device_uid", "TEXT DEFAULT ''")
+            self._add_column_if_missing("enrolled_devices", "heartbeat_token_hash", "TEXT DEFAULT ''")
+            self._add_column_if_missing("enrolled_devices", "last_heartbeat_epoch", f"{float_type} DEFAULT 0.0")
+            self._add_column_if_missing(
+                "enrolled_devices", "online_threshold_sec", f"INTEGER DEFAULT {DEFAULT_ONLINE_THRESHOLD_SEC}"
             )
+            self._add_column_if_missing("enrolled_devices", "status_source", "TEXT DEFAULT 'heartbeat'")
+
+            # Backfill device_uid for any legacy v1 rows
+            missing_uid_rows = self._fetchall_dicts(
+                "SELECT device_key FROM enrolled_devices WHERE device_uid IS NULL OR device_uid = ''"
+            )
+            for row in missing_uid_rows:
+                self._exec(
+                    "UPDATE enrolled_devices SET device_uid = ? WHERE device_key = ?",
+                    (_generate_device_uid(), row["device_key"]),
+                )
+
+            for ver in (1, 2):
+                self._exec(
+                    """
+                    INSERT INTO schema_migrations (version, applied_at)
+                    VALUES (?, ?)
+                    ON CONFLICT(version) DO NOTHING
+                    """,
+                    (ver, utc_now_iso()),
+                )
 
     # ------------------------------------------------------------------
     # Legacy JSON sync
@@ -365,9 +456,7 @@ class KohliDatabase:
                     rec = {}
                 role = "admin" if uid in self.admin_ids else "user"
                 refs = rec.get("referrals") if isinstance(rec.get("referrals"), list) else []
-                existing = self._fetchone_dict(
-                    "SELECT user_id FROM users WHERE user_id = ?", (uid,)
-                )
+                existing = self._fetchone_dict("SELECT user_id FROM users WHERE user_id = ?", (uid,))
                 raw_ref_by = rec.get("referred_by")
                 ref_by_int = int(raw_ref_by) if raw_ref_by not in (None, "") else None
                 if existing is None:
@@ -416,9 +505,71 @@ class KohliDatabase:
                         (key, json.dumps(val, ensure_ascii=False), now),
                     )
 
+            # Seed channels table from bot_state["required_channels"] if channels table is empty
+            ch_count_row = self._fetchone_dict("SELECT COUNT(*) AS cnt FROM channels")
+            if ch_count_row and int(ch_count_row["cnt"]) == 0:
+                saved_channels = self.get_bot_state("required_channels", []) or []
+                for idx, ch in enumerate(saved_channels):
+                    if isinstance(ch, dict) and ch.get("id"):
+                        cid = str(ch["id"]).strip()
+                        url = str(ch.get("url") or "").strip()
+                        is_priv = bool(ch.get("is_private")) or (
+                            not cid.startswith("@") or "+" in url or "joinchat" in url
+                        )
+                        self._exec(
+                            """
+                            INSERT INTO channels (
+                                chat_id, title, is_private, invite_link, is_default, bot_verified, created_at
+                            ) VALUES (?, ?, ?, ?, ?, 0, ?)
+                            ON CONFLICT(chat_id) DO NOTHING
+                            """,
+                            (
+                                cid,
+                                str(ch.get("label") or cid)[:80],
+                                1 if is_priv else 0,
+                                url,
+                                1 if (ch.get("is_default") or idx == 0) else 0,
+                                now,
+                            ),
+                        )
+
     # ------------------------------------------------------------------
-    # Users & Access
+    # Users, Roles & Access
     # ------------------------------------------------------------------
+    def is_admin(self, user_id: int) -> bool:
+        if int(user_id) in self.admin_ids:
+            return True
+        user = self.get_user(int(user_id))
+        return bool(user and user.get("role") == "admin")
+
+    def list_admin_ids(self) -> List[int]:
+        with self._lock:
+            rows = self._fetchall_dicts("SELECT user_id FROM users WHERE role = 'admin'")
+            db_admins = {int(r["user_id"]) for r in rows}
+            return sorted(self.admin_ids | db_admins)
+
+    def set_user_role(self, actor_user_id: int, target_user_id: int, role: str) -> Dict[str, Any]:
+        target_uid = int(target_user_id)
+        clean_role = "admin" if role == "admin" else "user"
+        if target_uid in self.admin_ids and clean_role != "admin":
+            raise ValueError("Cannot demote root ADMIN_IDS user configured in environment.")
+        with self._lock:
+            user = self.get_user(target_uid)
+            if not user:
+                user = self.upsert_user(target_uid)
+            self._exec(
+                "UPDATE users SET role = ?, updated_at = ? WHERE user_id = ?",
+                (clean_role, utc_now_iso(), target_uid),
+            )
+            self.log_audit(
+                actor_user_id=actor_user_id,
+                action="user_role_updated",
+                target=str(target_uid),
+                details={"role": clean_role},
+                source="miniapp",
+            )
+            return self.get_user(target_uid)  # type: ignore[return-value]
+
     def upsert_user(
         self,
         user_id: int,
@@ -435,12 +586,11 @@ class KohliDatabase:
         force_join_verified: Optional[bool] = None,
     ) -> Dict[str, Any]:
         now = utc_now_iso()
-        role = "admin" if user_id in self.admin_ids else "user"
+        uid = int(user_id)
         with self._lock:
-            existing = self._fetchone_dict(
-                "SELECT * FROM users WHERE user_id = ?", (user_id,)
-            )
+            existing = self._fetchone_dict("SELECT * FROM users WHERE user_id = ?", (uid,))
             if existing is None:
+                role = "admin" if uid in self.admin_ids else "user"
                 self._exec(
                     """
                     INSERT INTO users (
@@ -450,7 +600,7 @@ class KohliDatabase:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        user_id,
+                        uid,
                         username or "",
                         first_name or "User",
                         last_name or "",
@@ -468,6 +618,7 @@ class KohliDatabase:
                     ),
                 )
             else:
+                role = "admin" if (uid in self.admin_ids or existing["role"] == "admin") else "user"
                 updates: Dict[str, Any] = {
                     "role": role,
                     "last_seen_at": now,
@@ -495,16 +646,14 @@ class KohliDatabase:
                     updates["force_join_verified"] = 1 if force_join_verified else 0
 
                 cols = ", ".join(f"{k} = ?" for k in updates.keys())
-                vals = tuple(updates.values()) + (user_id,)
+                vals = tuple(updates.values()) + (uid,)
                 self._exec(f"UPDATE users SET {cols} WHERE user_id = ?", vals)
 
-            return self.get_user(user_id)  # type: ignore[return-value]
+            return self.get_user(uid)  # type: ignore[return-value]
 
     def get_user(self, user_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
-            row = self._fetchone_dict(
-                "SELECT * FROM users WHERE user_id = ?", (user_id,)
-            )
+            row = self._fetchone_dict("SELECT * FROM users WHERE user_id = ?", (int(user_id),))
             if row is None:
                 return None
             return self._row_to_user(row)
@@ -526,6 +675,7 @@ class KohliDatabase:
             "photo_url": row["photo_url"] or "",
             "role": "admin" if is_admin else "user",
             "is_admin": is_admin,
+            "is_root_admin": uid in self.admin_ids,
             "access_expires_at": expires_at,
             "remaining_seconds": None if is_admin else int(remaining_sec),
             "has_access": True if is_admin else remaining_sec > 0,
@@ -561,34 +711,87 @@ class KohliDatabase:
                 "UPDATE users SET access_expires_at = ?, expired_notified = 0, updated_at = ? WHERE user_id = ?",
                 (new_expiry, utc_now_iso(), user_id),
             )
-            self._export_referrals_json_locked()
+            self.export_public_state()
             return self.get_user(user_id)  # type: ignore[return-value]
 
-    def _export_referrals_json_locked(self) -> None:
+    def export_public_state(self) -> None:
         """Keep referrals.json and bot_users.json synchronized in local SQLite mode."""
         if not self.mirror_json:
             return
-        rows = self._fetchall_dicts("SELECT * FROM users")
-        ref_db: Dict[str, dict] = {}
-        user_ids: List[int] = []
-        for r in rows:
-            uid = int(r["user_id"])
-            user_ids.append(uid)
-            try:
-                refs = json.loads(r["referrals_json"] or "[]")
-            except json.JSONDecodeError:
-                refs = []
-            ref_db[str(uid)] = {
-                "access_expires_at": float(r["access_expires_at"] or 0.0),
-                "referrals": refs,
-                "referred_by": r["referred_by"],
-                "referral_count": int(r["referral_count"] or 0),
-                "expired_notified": bool(r["expired_notified"]),
-                "cooldown_until": float(r["cooldown_until"] or 0.0),
-                "captcha_verified": bool(r["captcha_verified"]),
-            }
-        atomic_write_json(self.data_dir / "referrals.json", ref_db)
-        atomic_write_json(self.data_dir / "bot_users.json", sorted(user_ids))
+        with self._lock:
+            rows = self._fetchall_dicts("SELECT * FROM users")
+            ref_db: Dict[str, dict] = {}
+            user_ids: List[int] = []
+            for r in rows:
+                uid = int(r["user_id"])
+                user_ids.append(uid)
+                try:
+                    refs = json.loads(r["referrals_json"] or "[]")
+                except json.JSONDecodeError:
+                    refs = []
+                ref_db[str(uid)] = {
+                    "access_expires_at": float(r["access_expires_at"] or 0.0),
+                    "referrals": refs,
+                    "referred_by": r["referred_by"],
+                    "referral_count": int(r["referral_count"] or 0),
+                    "expired_notified": bool(r["expired_notified"]),
+                    "cooldown_until": float(r["cooldown_until"] or 0.0),
+                    "captcha_verified": bool(r["captcha_verified"]),
+                }
+            atomic_write_json(self.data_dir / "referrals.json", ref_db)
+            atomic_write_json(self.data_dir / "bot_users.json", sorted(user_ids))
+
+    # ------------------------------------------------------------------
+    # Bot-Issued One-Time Login Keys
+    # ------------------------------------------------------------------
+    def create_login_key(self, user_id: int, *, ttl_seconds: int = 600) -> Dict[str, Any]:
+        """Generate a single-use short-lived Mini App login key bound to user_id."""
+        part1 = secrets.token_hex(2).upper()
+        part2 = secrets.token_hex(2).upper()
+        part3 = secrets.token_hex(2).upper()
+        raw_key = f"KOT-{part1}-{part2}-{part3}"
+        key_hash = _hash_token(raw_key)
+        now = time.time()
+        expires_at = now + max(60, int(ttl_seconds))
+        with self._lock:
+            # Expire any previous unused keys for cleanliness
+            self._exec("UPDATE login_keys SET used = 1 WHERE user_id = ? AND used = 0", (int(user_id),))
+            self._exec(
+                """
+                INSERT INTO login_keys (key_hash, user_id, created_at, expires_at, used, used_at)
+                VALUES (?, ?, ?, ?, 0, 0.0)
+                """,
+                (key_hash, int(user_id), now, expires_at),
+            )
+            self.log_audit(
+                actor_user_id=int(user_id),
+                action="bot_login_key_issued",
+                target=str(user_id),
+                details={"ttl_seconds": ttl_seconds},
+                source="bot",
+            )
+        return {"key": raw_key, "expires_at": expires_at, "ttl_seconds": int(ttl_seconds)}
+
+    def consume_login_key(self, raw_key: str) -> Optional[Dict[str, Any]]:
+        """Validate and atomically consume a bot-issued login key."""
+        clean = (raw_key or "").strip().upper()
+        if not clean:
+            return None
+        key_hash = _hash_token(clean)
+        now = time.time()
+        with self._lock:
+            row = self._fetchone_dict("SELECT * FROM login_keys WHERE key_hash = ?", (key_hash,))
+            if not row or int(row["used"]) == 1:
+                return None
+            if float(row["expires_at"]) <= now:
+                return None
+            cur = self._exec(
+                "UPDATE login_keys SET used = 1, used_at = ? WHERE key_hash = ? AND used = 0",
+                (now, key_hash),
+            )
+            if cur.rowcount == 0:
+                return None
+            return self.get_user(int(row["user_id"]))
 
     # ------------------------------------------------------------------
     # Sessions
@@ -604,11 +807,11 @@ class KohliDatabase:
                 INSERT INTO sessions (token_hash, user_id, created_at, expires_at, revoked, user_agent)
                 VALUES (?, ?, ?, ?, 0, ?)
                 """,
-                (token_hash, user_id, now, expires_at, user_agent[:200]),
+                (token_hash, int(user_id), now, expires_at, user_agent[:200]),
             )
         return {
             "token": raw_token,
-            "user_id": user_id,
+            "user_id": int(user_id),
             "created_at": now,
             "expires_at": expires_at,
         }
@@ -619,9 +822,7 @@ class KohliDatabase:
         token_hash = _hash_token(raw_token)
         now = time.time()
         with self._lock:
-            row = self._fetchone_dict(
-                "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
-            )
+            row = self._fetchone_dict("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,))
             if row is None or int(row["revoked"]) == 1:
                 return None
             if float(row["expires_at"]) <= now:
@@ -656,8 +857,25 @@ class KohliDatabase:
             return int(row["cnt"]) if row else 0
 
     # ------------------------------------------------------------------
-    # Consented & Enrolled Devices
+    # Consented & Enrolled Devices + Authenticated Heartbeat
     # ------------------------------------------------------------------
+    def _compute_online(self, row: Dict[str, Any]) -> bool:
+        if not bool(row.get("consent_granted")):
+            return False
+        now = time.time()
+        last_hb = float(row.get("last_heartbeat_epoch") or 0.0)
+        threshold = max(30, int(row.get("online_threshold_sec") or DEFAULT_ONLINE_THRESHOLD_SEC))
+        source = (row.get("status_source") or "heartbeat").lower()
+        if source == "firebase":
+            if not bool(row.get("online")):
+                return False
+            if last_hb > 0 and (now - last_hb) > max(threshold, 600):
+                return False
+            return True
+        if last_hb > 0:
+            return (now - last_hb) <= threshold
+        return False
+
     def enroll_device(
         self,
         *,
@@ -675,17 +893,32 @@ class KohliDatabase:
         consent_scope: str = "shared_pool",
         consent_note: str = "",
         enrolled_by: Optional[int] = None,
+        status_source: str = "heartbeat",
+        online_threshold_sec: int = DEFAULT_ONLINE_THRESHOLD_SEC,
+        issue_heartbeat_token: bool = True,
     ) -> Dict[str, Any]:
-        now = utc_now_iso()
+        now_iso = utc_now_iso()
+        now_epoch = time.time() if online else 0.0
         with self._lock:
+            existing = self._fetchone_dict(
+                "SELECT * FROM enrolled_devices WHERE device_key = ?", (device_key,)
+            )
+            device_uid = (existing or {}).get("device_uid") or _generate_device_uid()
+            raw_hb_token = ""
+            hb_hash = (existing or {}).get("heartbeat_token_hash") or ""
+            if issue_heartbeat_token or not hb_hash:
+                raw_hb_token = f"HB-{secrets.token_urlsafe(24)}"
+                hb_hash = _hash_token(raw_hb_token)
+
             self._exec(
                 """
                 INSERT INTO enrolled_devices (
-                    device_key, panel_tag, device_id, name, phone, network,
+                    device_key, device_uid, panel_tag, device_id, name, phone, network,
                     android_version, battery, online, owner_user_id,
                     consent_granted, consent_scope, consent_note, enrolled_by,
-                    enrolled_at, last_seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    heartbeat_token_hash, last_heartbeat_epoch, online_threshold_sec,
+                    status_source, enrolled_at, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(device_key) DO UPDATE SET
                     panel_tag=excluded.panel_tag,
                     device_id=excluded.device_id,
@@ -698,10 +931,18 @@ class KohliDatabase:
                     consent_granted=excluded.consent_granted,
                     consent_scope=excluded.consent_scope,
                     consent_note=excluded.consent_note,
+                    heartbeat_token_hash=excluded.heartbeat_token_hash,
+                    last_heartbeat_epoch=CASE
+                        WHEN excluded.last_heartbeat_epoch > 0 THEN excluded.last_heartbeat_epoch
+                        ELSE enrolled_devices.last_heartbeat_epoch
+                    END,
+                    online_threshold_sec=excluded.online_threshold_sec,
+                    status_source=excluded.status_source,
                     last_seen_at=excluded.last_seen_at
                 """,
                 (
                     device_key,
+                    device_uid,
                     panel_tag,
                     device_id,
                     name or device_id,
@@ -715,23 +956,100 @@ class KohliDatabase:
                     consent_scope or "shared_pool",
                     consent_note or "",
                     enrolled_by,
-                    now,
-                    now,
+                    hb_hash,
+                    now_epoch,
+                    max(30, int(online_threshold_sec)),
+                    status_source,
+                    now_iso,
+                    now_iso,
                 ),
             )
-            return self.get_enrolled_device_raw(device_key)  # type: ignore[return-value]
+            self._exec(
+                """
+                INSERT INTO consent_records (device_uid, device_key, user_id, action, scope, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    device_uid,
+                    device_key,
+                    enrolled_by or owner_user_id,
+                    "granted" if consent_granted else "revoked",
+                    consent_scope or "shared_pool",
+                    consent_note or "",
+                    now_iso,
+                ),
+            )
+            device = self.get_enrolled_device_raw(device_key)  # type: ignore[assignment]
+            if raw_hb_token:
+                device["heartbeat_token"] = raw_hb_token
+            return device
+
+    def record_device_heartbeat(
+        self,
+        *,
+        device_uid_or_key: str,
+        heartbeat_token: str,
+        battery: Optional[str] = None,
+        network: Optional[str] = None,
+        android_version: Optional[str] = None,
+        name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Authenticate device heartbeat token and mark device online with fresh timestamp."""
+        if not device_uid_or_key or not heartbeat_token:
+            return None
+        with self._lock:
+            row = self._fetchone_dict(
+                "SELECT * FROM enrolled_devices WHERE device_uid = ? OR device_key = ?",
+                (device_uid_or_key, device_uid_or_key),
+            )
+            if not row or not bool(row["consent_granted"]):
+                return None
+            stored_hash = str(row.get("heartbeat_token_hash") or "")
+            if not stored_hash or not hmac.compare_digest(stored_hash, _hash_token(heartbeat_token)):
+                return None
+
+            now_epoch = time.time()
+            now_iso = utc_now_iso()
+            self._exec(
+                """
+                UPDATE enrolled_devices
+                SET online = 1,
+                    last_heartbeat_epoch = ?,
+                    last_seen_at = ?,
+                    status_source = 'heartbeat',
+                    battery = COALESCE(?, battery),
+                    network = COALESCE(?, network),
+                    android_version = COALESCE(?, android_version),
+                    name = COALESCE(?, name)
+                WHERE device_key = ?
+                """,
+                (
+                    now_epoch,
+                    now_iso,
+                    str(battery)[:16] if battery is not None else None,
+                    str(network)[:40] if network is not None else None,
+                    str(android_version)[:30] if android_version is not None else None,
+                    str(name)[:80] if name is not None else None,
+                    row["device_key"],
+                ),
+            )
+            return self.get_enrolled_device_raw(row["device_key"])
 
     def set_device_consent(
         self,
-        device_key: str,
+        device_key_or_uid: str,
         *,
         consent_granted: bool,
+        actor_user_id: Optional[int] = None,
         consent_scope: Optional[str] = None,
         consent_note: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        now = utc_now_iso()
+        now_iso = utc_now_iso()
         with self._lock:
-            existing = self.get_enrolled_device_raw(device_key)
+            existing = self._fetchone_dict(
+                "SELECT * FROM enrolled_devices WHERE device_key = ? OR device_uid = ?",
+                (device_key_or_uid, device_key_or_uid),
+            )
             if not existing:
                 return None
             self._exec(
@@ -743,19 +1061,52 @@ class KohliDatabase:
                     last_seen_at = ?
                 WHERE device_key = ?
                 """,
-                (1 if consent_granted else 0, consent_scope, consent_note, now, device_key),
+                (
+                    1 if consent_granted else 0,
+                    consent_scope,
+                    consent_note,
+                    now_iso,
+                    existing["device_key"],
+                ),
             )
-            return self.get_enrolled_device_raw(device_key)
+            self._exec(
+                """
+                INSERT INTO consent_records (device_uid, device_key, user_id, action, scope, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    existing["device_uid"] or "",
+                    existing["device_key"],
+                    actor_user_id,
+                    "granted" if consent_granted else "revoked",
+                    consent_scope or existing["consent_scope"] or "owner_only",
+                    consent_note or existing["consent_note"] or "",
+                    now_iso,
+                ),
+            )
+            return self.get_enrolled_device_raw(existing["device_key"])
+
+    def delete_device(self, device_key_or_uid: str) -> bool:
+        with self._lock:
+            row = self._fetchone_dict(
+                "SELECT device_key FROM enrolled_devices WHERE device_key = ? OR device_uid = ?",
+                (device_key_or_uid, device_key_or_uid),
+            )
+            if not row:
+                return False
+            self._exec("DELETE FROM enrolled_devices WHERE device_key = ?", (row["device_key"],))
+            return True
 
     def sync_telemetry_for_enrolled(self, cached_devices: Dict[str, dict]) -> int:
-        """Update online/battery/network status ONLY for already enrolled devices."""
+        """Update online/battery/network status ONLY for enrolled or explicit-consent Firebase devices."""
         if not isinstance(cached_devices, dict) or not cached_devices:
             return 0
-        now = utc_now_iso()
+        now_iso = utc_now_iso()
+        now_epoch = time.time()
         updated = 0
         with self._lock:
-            enrolled_rows = self._fetchall_dicts("SELECT device_key FROM enrolled_devices")
-            enrolled_keys = {r["device_key"] for r in enrolled_rows}
+            enrolled_rows = self._fetchall_dicts("SELECT device_key, status_source FROM enrolled_devices")
+            enrolled_map = {r["device_key"]: r.get("status_source") or "heartbeat" for r in enrolled_rows}
             for key, info in cached_devices.items():
                 if not isinstance(info, dict):
                     continue
@@ -766,12 +1117,16 @@ class KohliDatabase:
                     battery = f"{int(battery)}%"
                 network = str(raw.get("network") or raw.get("operator") or "—")
                 android_v = str(raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—")
-                if key in enrolled_keys:
+                is_online = bool(info.get("online"))
+                if key in enrolled_map:
+                    # Do not clobber active heartbeat-driven online state if Firebase lacks live heartbeat
                     self._exec(
                         """
                         UPDATE enrolled_devices
                         SET name = ?, phone = ?, network = ?, android_version = ?,
-                            battery = ?, online = ?, last_seen_at = ?
+                            battery = ?, online = ?,
+                            last_heartbeat_epoch = CASE WHEN ? = 1 THEN ? ELSE last_heartbeat_epoch END,
+                            last_seen_at = ?
                         WHERE device_key = ?
                         """,
                         (
@@ -780,8 +1135,10 @@ class KohliDatabase:
                             network,
                             android_v,
                             str(battery),
-                            1 if info.get("online") else 0,
-                            now,
+                            1 if is_online else 0,
+                            1 if is_online else 0,
+                            now_epoch,
+                            now_iso,
                             key,
                         ),
                     )
@@ -796,23 +1153,28 @@ class KohliDatabase:
                         network=network,
                         android_version=android_v,
                         battery=str(battery),
-                        online=bool(info.get("online")),
+                        online=is_online,
                         consent_granted=True,
                         consent_scope="shared_pool",
                         consent_note="Synced with explicit Firebase consent flag",
+                        status_source="firebase",
+                        issue_heartbeat_token=True,
                     )
                     updated += 1
         return updated
 
-    def get_enrolled_device_raw(self, device_key: str) -> Optional[Dict[str, Any]]:
+    def get_enrolled_device_raw(self, device_key_or_uid: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._fetchone_dict(
-                "SELECT * FROM enrolled_devices WHERE device_key = ?", (device_key,)
+                "SELECT * FROM enrolled_devices WHERE device_key = ? OR device_uid = ?",
+                (device_key_or_uid, device_key_or_uid),
             )
             return self._row_to_device(row) if row else None
 
-    def get_consented_device(self, device_key: str, *, viewer_user_id: int, is_admin: bool) -> Optional[Dict[str, Any]]:
-        dev = self.get_enrolled_device_raw(device_key)
+    def get_consented_device(
+        self, device_key_or_uid: str, *, viewer_user_id: int, is_admin: bool
+    ) -> Optional[Dict[str, Any]]:
+        dev = self.get_enrolled_device_raw(device_key_or_uid)
         if not dev or not dev["consent_granted"]:
             return None
         if not is_admin and dev["consent_scope"] != "shared_pool" and dev["owner_user_id"] != viewer_user_id:
@@ -851,6 +1213,7 @@ class KohliDatabase:
             if q:
                 haystack = " ".join(
                     [
+                        dev["device_uid"],
                         dev["device_key"],
                         dev["device_id"],
                         dev["name"],
@@ -880,8 +1243,21 @@ class KohliDatabase:
 
         return filtered
 
+    def list_consent_records(self, device_key_or_uid: str, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._lock:
+            return self._fetchall_dicts(
+                """
+                SELECT * FROM consent_records
+                WHERE device_key = ? OR device_uid = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (device_key_or_uid, device_key_or_uid, max(1, min(limit, 100))),
+            )
+
     def _row_to_device(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        is_online = self._compute_online(row)
         return {
+            "device_uid": row.get("device_uid") or row["device_key"],
             "device_key": row["device_key"],
             "panel_tag": row["panel_tag"] or "",
             "device_id": row["device_id"],
@@ -890,15 +1266,177 @@ class KohliDatabase:
             "network": row["network"] or "—",
             "android_version": row["android_version"] or "—",
             "battery": row["battery"] or "—",
-            "online": bool(row["online"]),
+            "online": is_online,
             "owner_user_id": row["owner_user_id"],
             "consent_granted": bool(row["consent_granted"]),
             "consent_scope": row["consent_scope"] or "shared_pool",
             "consent_note": row["consent_note"] or "",
             "enrolled_by": row["enrolled_by"],
+            "status_source": row.get("status_source") or "heartbeat",
+            "last_heartbeat_epoch": float(row.get("last_heartbeat_epoch") or 0.0),
+            "online_threshold_sec": int(row.get("online_threshold_sec") or DEFAULT_ONLINE_THRESHOLD_SEC),
             "enrolled_at": row["enrolled_at"],
             "last_seen_at": row["last_seen_at"],
         }
+
+    # ------------------------------------------------------------------
+    # Channels (Public & Private + Default Force-Subscription)
+    # ------------------------------------------------------------------
+    def _sync_channels_to_bot_state_locked(self) -> None:
+        rows = self._fetchall_dicts("SELECT * FROM channels ORDER BY is_default DESC, id ASC")
+        payload = [
+            {
+                "id": r["chat_id"],
+                "label": r["title"],
+                "url": r["invite_link"],
+                "is_private": bool(r["is_private"]),
+                "is_default": bool(r["is_default"]),
+                "bot_verified": bool(r["bot_verified"]),
+            }
+            for r in rows
+        ]
+        self.set_bot_state("required_channels", payload, mirror_filename="force_join_channels.json")
+
+    def list_channels(self, *, include_private_links: bool = False) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._fetchall_dicts("SELECT * FROM channels ORDER BY is_default DESC, id ASC")
+            out = []
+            for r in rows:
+                is_priv = bool(r["is_private"])
+                url = r["invite_link"] or ""
+                if is_priv and not include_private_links:
+                    url = ""
+                out.append(
+                    {
+                        "id": int(r["id"]),
+                        "chat_id": r["chat_id"],
+                        "title": r["title"],
+                        "label": r["title"],
+                        "is_private": is_priv,
+                        "invite_link": url,
+                        "invite_link_masked": bool(is_priv and not include_private_links and r["invite_link"]),
+                        "is_default": bool(r["is_default"]),
+                        "bot_verified": bool(r["bot_verified"]),
+                        "last_checked_at": r["last_checked_at"] or "",
+                        "created_at": r["created_at"],
+                    }
+                )
+            return out
+
+    def upsert_channel(
+        self,
+        *,
+        chat_id: str,
+        title: str,
+        is_private: bool = False,
+        invite_link: str = "",
+        is_default: bool = False,
+        bot_verified: bool = False,
+    ) -> Dict[str, Any]:
+        now = utc_now_iso()
+        clean_id = str(chat_id).strip()
+        clean_title = (str(title).strip() or clean_id)[:80]
+        clean_link = str(invite_link or "").strip()
+        if not clean_link and not is_private and clean_id.startswith("@"):
+            clean_link = f"https://t.me/{clean_id.lstrip('@')}"
+        with self._lock:
+            if is_default:
+                self._exec("UPDATE channels SET is_default = 0")
+            self._exec(
+                """
+                INSERT INTO channels (
+                    chat_id, title, is_private, invite_link, is_default,
+                    bot_verified, last_checked_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    title=excluded.title,
+                    is_private=excluded.is_private,
+                    invite_link=CASE WHEN excluded.invite_link != '' THEN excluded.invite_link ELSE channels.invite_link END,
+                    is_default=excluded.is_default,
+                    bot_verified=excluded.bot_verified,
+                    last_checked_at=excluded.last_checked_at
+                """,
+                (
+                    clean_id,
+                    clean_title,
+                    1 if is_private else 0,
+                    clean_link,
+                    1 if is_default else 0,
+                    1 if bot_verified else 0,
+                    now if bot_verified else "",
+                    now,
+                ),
+            )
+            self._sync_channels_to_bot_state_locked()
+            row = self._fetchone_dict("SELECT * FROM channels WHERE chat_id = ?", (clean_id,))
+            return {
+                "id": int(row["id"]),
+                "chat_id": row["chat_id"],
+                "title": row["title"],
+                "is_private": bool(row["is_private"]),
+                "invite_link": row["invite_link"],
+                "is_default": bool(row["is_default"]),
+                "bot_verified": bool(row["bot_verified"]),
+                "last_checked_at": row["last_checked_at"],
+                "created_at": row["created_at"],
+            }
+
+    def set_default_channel(self, channel_id_or_chat_id: Any) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._find_channel_row(channel_id_or_chat_id)
+            if not row:
+                return None
+            self._exec("UPDATE channels SET is_default = 0")
+            self._exec("UPDATE channels SET is_default = 1 WHERE id = ?", (int(row["id"]),))
+            self._sync_channels_to_bot_state_locked()
+            return self.get_channel(int(row["id"]), include_private_links=True)
+
+    def mark_channel_verified(self, channel_id_or_chat_id: Any, verified: bool) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._find_channel_row(channel_id_or_chat_id)
+            if not row:
+                return None
+            self._exec(
+                "UPDATE channels SET bot_verified = ?, last_checked_at = ? WHERE id = ?",
+                (1 if verified else 0, utc_now_iso(), int(row["id"])),
+            )
+            self._sync_channels_to_bot_state_locked()
+            return self.get_channel(int(row["id"]), include_private_links=True)
+
+    def delete_channel(self, channel_id_or_chat_id: Any) -> bool:
+        with self._lock:
+            row = self._find_channel_row(channel_id_or_chat_id)
+            if not row:
+                return False
+            self._exec("DELETE FROM channels WHERE id = ?", (int(row["id"]),))
+            self._sync_channels_to_bot_state_locked()
+            return True
+
+    def _find_channel_row(self, channel_id_or_chat_id: Any) -> Optional[Dict[str, Any]]:
+        s = str(channel_id_or_chat_id).strip()
+        if s.isdigit():
+            row = self._fetchone_dict("SELECT * FROM channels WHERE id = ?", (int(s),))
+            if row:
+                return row
+        return self._fetchone_dict("SELECT * FROM channels WHERE chat_id = ?", (s,))
+
+    def get_channel(self, channel_id_or_chat_id: Any, *, include_private_links: bool = False) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._find_channel_row(channel_id_or_chat_id)
+            if not row:
+                return None
+            is_priv = bool(row["is_private"])
+            return {
+                "id": int(row["id"]),
+                "chat_id": row["chat_id"],
+                "title": row["title"],
+                "is_private": is_priv,
+                "invite_link": row["invite_link"] if (not is_priv or include_private_links) else "",
+                "is_default": bool(row["is_default"]),
+                "bot_verified": bool(row["bot_verified"]),
+                "last_checked_at": row["last_checked_at"],
+                "created_at": row["created_at"],
+            }
 
     # ------------------------------------------------------------------
     # Notifications
@@ -1009,7 +1547,7 @@ class KohliDatabase:
             return len(rows)
 
     # ------------------------------------------------------------------
-    # Activity Logs
+    # Activity Logs & Audit Logs
     # ------------------------------------------------------------------
     def log_activity(
         self,
@@ -1077,33 +1615,96 @@ class KohliDatabase:
                 f"SELECT * FROM activity_logs {where} ORDER BY id DESC LIMIT ?",
                 tuple(params),
             )
-            out = []
-            for r in rows:
-                try:
-                    details = json.loads(r["details_json"] or "{}")
-                except json.JSONDecodeError:
-                    details = {}
-                out.append(
-                    {
-                        "id": int(r["id"]),
-                        "user_id": r["user_id"],
-                        "action": r["action"],
-                        "target": r["target"],
-                        "details": details,
-                        "source": r["source"],
-                        "created_at": r["created_at"],
-                    }
+            return [
+                {
+                    "id": int(r["id"]),
+                    "user_id": r["user_id"],
+                    "action": r["action"],
+                    "target": r["target"],
+                    "details": self._safe_json_obj(r["details_json"]),
+                    "source": r["source"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    def log_audit(
+        self,
+        *,
+        actor_user_id: Optional[int],
+        action: str,
+        target: str = "",
+        details: Optional[Dict[str, Any]] = None,
+        source: str = "miniapp",
+    ) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            if self.is_postgres:
+                row = self._fetchone_dict(
+                    """
+                    INSERT INTO audit_logs (actor_user_id, action, target, details_json, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    RETURNING id
+                    """,
+                    (
+                        actor_user_id,
+                        action[:80],
+                        target[:160],
+                        json.dumps(details or {}, ensure_ascii=False),
+                        source[:24],
+                        now,
+                    ),
                 )
-            return out
+                return int(row["id"]) if row else 0
+            cur = self._exec(
+                """
+                INSERT INTO audit_logs (actor_user_id, action, target, details_json, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    actor_user_id,
+                    action[:80],
+                    target[:160],
+                    json.dumps(details or {}, ensure_ascii=False),
+                    source[:24],
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_audit_logs(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._fetchall_dicts(
+                "SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 200)),),
+            )
+            return [
+                {
+                    "id": int(r["id"]),
+                    "actor_user_id": r["actor_user_id"],
+                    "action": r["action"],
+                    "target": r["target"],
+                    "details": self._safe_json_obj(r["details_json"]),
+                    "source": r["source"],
+                    "created_at": r["created_at"],
+                }
+                for r in rows
+            ]
+
+    @staticmethod
+    def _safe_json_obj(raw: Any) -> Dict[str, Any]:
+        try:
+            val = json.loads(raw or "{}")
+            return val if isinstance(val, dict) else {}
+        except json.JSONDecodeError:
+            return {}
 
     # ------------------------------------------------------------------
     # User Settings
     # ------------------------------------------------------------------
     def get_user_settings(self, user_id: int) -> Dict[str, Any]:
         with self._lock:
-            row = self._fetchone_dict(
-                "SELECT * FROM user_settings WHERE user_id = ?", (user_id,)
-            )
+            row = self._fetchone_dict("SELECT * FROM user_settings WHERE user_id = ?", (user_id,))
             if row is None:
                 return {
                     "notifications_enabled": True,
@@ -1156,13 +1757,11 @@ class KohliDatabase:
             return self.get_user_settings(user_id)
 
     # ------------------------------------------------------------------
-    # Bot State
+    # Bot State & Distributed Single-Instance Polling Lease
     # ------------------------------------------------------------------
     def get_bot_state(self, key: str, default: Any = None) -> Any:
         with self._lock:
-            row = self._fetchone_dict(
-                "SELECT value_json FROM bot_state WHERE key = ?", (key,)
-            )
+            row = self._fetchone_dict("SELECT value_json FROM bot_state WHERE key = ?", (key,))
             if row is None:
                 return default
             try:
@@ -1184,9 +1783,6 @@ class KohliDatabase:
         if mirror_filename and self.mirror_json:
             atomic_write_json(self.data_dir / mirror_filename, value)
 
-    # ------------------------------------------------------------------
-    # Distributed Single-Instance Polling Lease
-    # ------------------------------------------------------------------
     def try_acquire_polling_lease(
         self,
         owner_id: str,
@@ -1194,7 +1790,6 @@ class KohliDatabase:
         lock_name: str = "telegram_polling",
         ttl_seconds: int = 35,
     ) -> bool:
-        """Atomically acquire or renew a polling lease to prevent duplicate bot pollers."""
         now = time.time()
         expires_at = now + max(10, int(ttl_seconds))
         with self._lock:
@@ -1220,13 +1815,7 @@ class KohliDatabase:
             )
             return bool(row and row["owner_id"] == owner_id)
 
-    def release_polling_lease(
-        self,
-        owner_id: str,
-        *,
-        lock_name: str = "telegram_polling",
-    ) -> None:
-        """Release the polling lease if currently held by owner_id."""
+    def release_polling_lease(self, owner_id: str, *, lock_name: str = "telegram_polling") -> None:
         with self._lock:
             self._exec(
                 "DELETE FROM polling_locks WHERE lock_name = ? AND owner_id = ?",

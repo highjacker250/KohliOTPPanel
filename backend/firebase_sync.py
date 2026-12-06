@@ -1,14 +1,37 @@
-"""Safe Firebase device metadata synchronization (no private SMS interception)."""
+"""Safe Firebase device metadata synchronization (no private SMS/OTP collection).
+
+Firebase stores external device hardware/online status nodes (`clients` / `devices`)
+for panels registered by administrators. PostgreSQL (via `KohliDatabase`) remains the
+single authoritative source of truth for users, consent records, channels, sessions,
+and enrolled device visibility.
+"""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
 FB_REQUEST_TIMEOUT = 10
+FB_RETRY_MAX = 2
+FB_RETRY_BACKOFF = 0.8
+
+
+def normalize_firebase_url(url: str) -> Optional[str]:
+    """Validate and normalize a Firebase Realtime Database root URL."""
+    if not url or not isinstance(url, str):
+        return None
+    u = url.strip()
+    if not u.startswith("https://"):
+        return None
+    if "firebaseio.com" not in u and "firebasedatabase.app" not in u:
+        return None
+    u = u.rstrip("/")
+    while u.endswith(".json"):
+        u = u[:-5].rstrip("/")
+    return u
 
 
 def _build_endpoint(base_url: str, path: str = "") -> str:
@@ -18,7 +41,7 @@ def _build_endpoint(base_url: str, path: str = "") -> str:
 
 
 def _device_name(info: dict, cid: str) -> str:
-    for key in ("modelName", "model", "deviceName", "name"):
+    for key in ("modelName", "model", "deviceName", "name", "device"):
         val = info.get(key)
         if val and str(val).strip() and str(val).strip() != "-":
             return str(val).strip()
@@ -39,39 +62,98 @@ def _clean_phone(info: dict) -> str:
         digits = digits[2:]
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
-    return digits if len(digits) == 10 and digits[0] in "6789" else ""
+    return digits if len(digits) >= 10 else ""
 
 
-async def _fetch_json(session: aiohttp.ClientSession, url: str) -> Any:
-    try:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=FB_REQUEST_TIMEOUT)) as resp:
-            if resp.status != 200:
-                return None
-            return await resp.json(content_type=None)
-    except Exception:
-        return None
+def _parse_online_flag(info: dict) -> bool:
+    val = info.get("status")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in {"true", "1", "online", "active"}
+    if isinstance(val, (int, float)):
+        return val == 1
+    return bool(info.get("online") is True)
+
+
+async def _fetch_json_with_retry(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    retries: int = FB_RETRY_MAX,
+) -> Tuple[Any, str]:
+    """Fetch JSON from Firebase with bounded retry and backoff."""
+    last_status = "ERROR"
+    for attempt in range(retries + 1):
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=FB_REQUEST_TIMEOUT)) as resp:
+                if resp.status in (401, 403):
+                    return None, "ACCESS_DENIED"
+                if resp.status == 404:
+                    return None, "NOT_FOUND"
+                if resp.status == 429 or resp.status >= 500:
+                    last_status = f"HTTP_{resp.status}"
+                    if attempt < retries:
+                        await asyncio.sleep(FB_RETRY_BACKOFF * (attempt + 1))
+                        continue
+                    return None, last_status
+                if resp.status != 200:
+                    return None, f"HTTP_{resp.status}"
+                data = await resp.json(content_type=None)
+                return data, "SUCCESS"
+        except asyncio.TimeoutError:
+            last_status = "TIMEOUT"
+            if attempt < retries:
+                await asyncio.sleep(FB_RETRY_BACKOFF * (attempt + 1))
+                continue
+        except aiohttp.ClientError:
+            last_status = "CONNECTION_ERROR"
+            if attempt < retries:
+                await asyncio.sleep(FB_RETRY_BACKOFF * (attempt + 1))
+                continue
+        except Exception:
+            return None, "INVALID_JSON"
+    return None, last_status
+
+
+async def probe_firebase_panel(fb_url: str) -> Dict[str, Any]:
+    """Verify a Firebase URL has readable clients/devices metadata without accessing messages."""
+    clean = normalize_firebase_url(fb_url)
+    if not clean:
+        return {"ok": False, "error": "Invalid HTTPS Firebase Realtime Database URL."}
+    async with aiohttp.ClientSession() as session:
+        for node in ("clients", "devices"):
+            data, status = await _fetch_json_with_retry(session, _build_endpoint(clean, node), retries=1)
+            if status == "SUCCESS" and isinstance(data, dict) and data:
+                online = sum(1 for v in data.values() if isinstance(v, dict) and _parse_online_flag(v))
+                offline = sum(1 for v in data.values() if isinstance(v, dict) and not _parse_online_flag(v))
+                return {"ok": True, "url": clean, "node": node, "online": online, "offline": offline}
+        return {"ok": False, "error": "Firebase database has no readable clients/devices node."}
 
 
 async def _fetch_panel_clients(fb_url: str, fb_tag: str) -> Tuple[str, Dict[str, dict], int, int]:
     async with aiohttp.ClientSession() as session:
-        clients = await _fetch_json(session, _build_endpoint(fb_url, "clients"))
-        if not isinstance(clients, dict) or not clients:
-            clients = await _fetch_json(session, _build_endpoint(fb_url, "devices"))
-        if not isinstance(clients, dict):
+        clients, st = await _fetch_json_with_retry(session, _build_endpoint(fb_url, "clients"))
+        if st != "SUCCESS" or not isinstance(clients, dict) or not clients:
+            clients, st = await _fetch_json_with_retry(session, _build_endpoint(fb_url, "devices"))
+        if st != "SUCCESS" or not isinstance(clients, dict):
             return fb_tag, {}, 0, 0
 
         online_count = 0
         offline_count = 0
         devices: Dict[str, dict] = {}
+        seen_ids: set = set()
         for cid, info in clients.items():
-            if not isinstance(info, dict):
+            cid_str = str(cid).strip()
+            if not cid_str or cid_str in seen_ids or not isinstance(info, dict):
                 continue
-            is_online = info.get("status") is True
+            seen_ids.add(cid_str)
+            is_online = _parse_online_flag(info)
             if is_online:
                 online_count += 1
             else:
                 offline_count += 1
-            # Only copy non-SMS hardware/status metadata
+            # Strict whitelist: hardware/status/consent fields only (never private SMS/OTP/passwords)
             safe_raw = {
                 k: info.get(k)
                 for k in (
@@ -79,6 +161,7 @@ async def _fetch_panel_clients(fb_url: str, fb_tag: str) -> Tuple[str, Dict[str,
                     "model",
                     "deviceName",
                     "name",
+                    "device",
                     "network",
                     "operator",
                     "android",
@@ -87,30 +170,35 @@ async def _fetch_panel_clients(fb_url: str, fb_tag: str) -> Tuple[str, Dict[str,
                     "battery",
                     "batteryLevel",
                     "status",
+                    "online",
                     "consent",
                     "enrolled",
                 )
                 if k in info
             }
-            key = f"{fb_tag}|{cid}"
+            key = f"{fb_tag}|{cid_str}"
             devices[key] = {
-                "name": _device_name(info, str(cid)),
+                "name": _device_name(info, cid_str),
                 "phone": _clean_phone(info),
                 "raw": safe_raw,
                 "online": is_online,
                 "fb_url": fb_url,
                 "fb_tag": fb_tag,
-                "real_cid": str(cid),
+                "real_cid": cid_str,
             }
         return fb_tag, devices, online_count, offline_count
 
 
 async def refresh_firebase_metadata(fb_entries: List[dict]) -> Dict[str, Any]:
-    """Refresh device counts & hardware status across configured Firebase panels."""
+    """Refresh device counts & hardware status across configured Firebase panels (deduplicated)."""
     fb_list: List[Tuple[str, str]] = []
+    seen_urls: set = set()
     for idx, item in enumerate(fb_entries or []):
         if isinstance(item, dict) and item.get("url"):
             url = str(item["url"]).strip().rstrip("/")
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
             tag = str(item.get("tag") or f"FB{idx + 1}")
             fb_list.append((url, tag))
 
