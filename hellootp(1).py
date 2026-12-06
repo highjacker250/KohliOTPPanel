@@ -94,6 +94,7 @@ shared_db = KohliDatabase(
     data_dir=SETTINGS.data_dir,
     admin_ids=ADMIN_IDS,
     database_url=SETTINGS.database_url,
+    require_postgres=SETTINGS.require_postgres,
 )
 shared_db.sync_from_legacy_json()
 
@@ -1439,7 +1440,7 @@ async def force_verify_callback(update: Update, context: ContextTypes.DEFAULT_TY
 # ============================================================
 def open_panel_button(label: str = "🚀 𝗢𝗣𝗘𝗡 𝗣𝗔𝗡𝗘𝗟") -> InlineKeyboardButton:
     """Return Telegram Mini App launch button when HTTPS WEBAPP_URL is configured."""
-    current_url = os.getenv("WEBAPP_URL", WEBAPP_URL).strip()
+    current_url = get_settings().webapp_url or WEBAPP_URL
     if current_url.startswith("https://"):
         return InlineKeyboardButton(label, web_app=WebAppInfo(url=current_url))
     return styled_button(label, "open_panel_unconfigured", "primary")

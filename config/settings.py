@@ -74,6 +74,7 @@ class Settings:
     referral_hours: int
     allowed_origins: List[str]
     welcome_image_url: str
+    require_postgres: bool = False
 
     @property
     def is_https_webapp(self) -> bool:
@@ -99,6 +100,11 @@ def get_settings() -> Settings:
     elif raw_webapp and "://" not in raw_webapp and "." in raw_webapp:
         raw_webapp = f"https://{raw_webapp}"
     raw_port = os.getenv("PORT", "").strip() or os.getenv("MINIAPP_PORT", "8080").strip()
+    require_pg = (
+        os.getenv("REQUIRE_POSTGRES", "").strip().lower() in {"1", "true", "yes"}
+        or os.getenv("RENDER", "").strip().lower() == "true"
+        or bool(os.getenv("RENDER_SERVICE_ID", "").strip())
+    )
     return Settings(
         bot_token=raw_token,
         admin_ids=_parse_int_list(os.getenv("ADMIN_IDS", "8912420883"), [8912420883]),
@@ -116,4 +122,5 @@ def get_settings() -> Settings:
             "WELCOME_IMAGE_URL",
             "https://i.ibb.co/Q3Vp6Z4H/the-shorekeeper-3840x2160-25523.jpg",
         ).strip(),
+        require_postgres=require_pg,
     )

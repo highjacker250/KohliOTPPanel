@@ -32,7 +32,8 @@ Render `web` and `worker` services run in separate containers with ephemeral loc
 5. When prompted for `sync: false` environment variables on **both** `kohli-otp-panel` and `kohli-otp-bot`, set:
    - `BOT_TOKEN`: Your Telegram Bot Token from `@BotFather` (rotate any previously exposed token first).
    - `ADMIN_IDS`: Your Telegram numeric user ID(s), e.g. `8912420883`.
-   - `WEBAPP_URL` (on `kohli-otp-panel`): After the first deploy, set to your public HTTPS URL (e.g. `https://kohli-otp-panel.onrender.com`). Note `config/settings.py` also falls back to Render's `RENDER_EXTERNAL_URL` automatically on the web service, and `kohli-otp-bot` receives the web service host via `fromService` and prefixes `https://` automatically.
+   - `WEBAPP_URL` (on `kohli-otp-panel`): Set to your public HTTPS URL (e.g. `https://kohli-otp-panel.onrender.com`). Because `kohli-otp-bot` mirrors `WEBAPP_URL` from `kohli-otp-panel` via `fromService.envVarKey`, setting `WEBAPP_URL` on `kohli-otp-panel` updates both services. On `kohli-otp-panel`, `config/settings.py` also falls back to Render's `RENDER_EXTERNAL_URL` automatically if `WEBAPP_URL` is blank.
+   - `REQUIRE_POSTGRES=true` is enabled in `render.yaml` on both services so neither service can ever fall back to ephemeral SQLite in production.
 6. Verify deployment health:
    - Open `https://<your-service>.onrender.com/api/health` and confirm:
      `"ok": true`, `"db_backend": "postgresql"`, `"bot_token_configured": true`, `"webapp_https_configured": true`.

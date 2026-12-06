@@ -25,6 +25,8 @@ services:
         fromDatabase:
           name: kohli-otp-db
           property: connectionString
+      - key: REQUIRE_POSTGRES
+        value: "true"
       - key: REFERRAL_HOURS
         value: "3"
       - key: SESSION_TTL_SECONDS
@@ -49,10 +51,12 @@ services:
         fromService:
           type: web
           name: kohli-otp-panel
-          property: host
+          envVarKey: WEBAPP_URL
       - key: DATABASE_URL
         fromDatabase:
           name: kohli-otp-db
           property: connectionString
+      - key: REQUIRE_POSTGRES
+        value: "true"
       - key: REFERRAL_HOURS
         value: "3"

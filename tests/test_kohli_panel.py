@@ -205,22 +205,39 @@ class TestProductionReadiness(unittest.TestCase):
         self.assertIn('python "hellootp(1).py"', render_yaml)
         self.assertIn("healthCheckPath: /api/health", render_yaml)
         self.assertIn("DATABASE_URL", render_yaml)
+        self.assertIn("REQUIRE_POSTGRES", render_yaml)
+        self.assertIn("envVarKey: WEBAPP_URL", render_yaml)
 
         gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
         for sensitive in (".env", "config/.env", "*.db", "*.bak", "bot_users.json", "referrals.json"):
             self.assertIn(sensitive, gitignore)
 
+        # Production guard: refuse SQLite fallback when require_postgres=True
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                KohliDatabase(Path(tmp) / "ephemeral.db", database_url="", require_postgres=True)
+
+            # Verify schema_migrations initialized on local SQLite
+            local_db = KohliDatabase(Path(tmp) / "migrated.db", database_url="", require_postgres=False)
+            row = local_db._fetchone_dict("SELECT version FROM schema_migrations WHERE version = 1")
+            self.assertIsNotNone(row)
+            self.assertEqual(row["version"], 1)
+            local_db.close()
+
         old_port = os.environ.get("PORT")
         old_web = os.environ.get("WEBAPP_URL")
         old_render_url = os.environ.get("RENDER_EXTERNAL_URL")
+        old_req_pg = os.environ.get("REQUIRE_POSTGRES")
         try:
             os.environ["PORT"] = "10000"
             os.environ["WEBAPP_URL"] = "kohli-otp-panel.onrender.com"
+            os.environ["REQUIRE_POSTGRES"] = "true"
             cfg = get_settings()
             self.assertEqual(cfg.miniapp_host, "0.0.0.0")
             self.assertEqual(cfg.miniapp_port, 10000)
             self.assertEqual(cfg.webapp_url, "https://kohli-otp-panel.onrender.com")
             self.assertTrue(cfg.is_https_webapp)
+            self.assertTrue(cfg.require_postgres)
 
             os.environ.pop("WEBAPP_URL", None)
             os.environ["RENDER_EXTERNAL_URL"] = "https://kohli-otp-panel.onrender.com"
@@ -239,6 +256,10 @@ class TestProductionReadiness(unittest.TestCase):
                 os.environ.pop("RENDER_EXTERNAL_URL", None)
             else:
                 os.environ["RENDER_EXTERNAL_URL"] = old_render_url
+            if old_req_pg is None:
+                os.environ.pop("REQUIRE_POSTGRES", None)
+            else:
+                os.environ["REQUIRE_POSTGRES"] = old_req_pg
 
 
 class TestMiniAppAPI(AioHTTPTestCase):

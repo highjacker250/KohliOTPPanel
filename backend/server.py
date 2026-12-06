@@ -772,6 +772,7 @@ def create_app(
         data_dir=cfg.data_dir,
         admin_ids=cfg.admin_ids,
         database_url=cfg.database_url,
+        require_postgres=cfg.require_postgres,
     )
     database.sync_from_legacy_json()
 

@@ -56,12 +56,23 @@ class KohliDatabase:
         admin_ids: Optional[List[int]] = None,
         database_url: str = "",
         mirror_json: Optional[bool] = None,
+        require_postgres: Optional[bool] = None,
     ):
         self.db_path = Path(db_path)
         self.data_dir = Path(data_dir) if data_dir else self.db_path.parent.parent
         self.admin_ids = set(admin_ids or [])
         self.database_url = (database_url or "").strip()
         self.is_postgres = self.database_url.startswith(("postgres://", "postgresql://"))
+        if require_postgres is None:
+            require_postgres = (
+                os.getenv("REQUIRE_POSTGRES", "").strip().lower() in {"1", "true", "yes"}
+                or os.getenv("RENDER", "").strip().lower() == "true"
+                or bool(os.getenv("RENDER_SERVICE_ID", "").strip())
+            )
+        if require_postgres and not self.is_postgres:
+            raise RuntimeError(
+                "PostgreSQL DATABASE_URL is required in production; SQLite fallback is disabled."
+            )
         self.backend_name = "postgresql" if self.is_postgres else "sqlite"
         # Disable local JSON mirroring when using remote PostgreSQL across separate containers
         self.mirror_json = (not self.is_postgres) if mirror_json is None else bool(mirror_json)
@@ -293,6 +304,12 @@ class KohliDatabase:
                 updated_at TEXT NOT NULL
             )
             """,
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )
+            """,
         ]
 
         with self._lock:
@@ -302,6 +319,14 @@ class KohliDatabase:
                 self._exec("PRAGMA busy_timeout=5000;")
             for stmt in ddl_statements:
                 self._exec(stmt)
+            self._exec(
+                """
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (?, ?)
+                ON CONFLICT(version) DO NOTHING
+                """,
+                (1, utc_now_iso()),
+            )
 
     # ------------------------------------------------------------------
     # Legacy JSON sync
@@ -336,6 +361,8 @@ class KohliDatabase:
                 existing = self._fetchone_dict(
                     "SELECT user_id FROM users WHERE user_id = ?", (uid,)
                 )
+                raw_ref_by = rec.get("referred_by")
+                ref_by_int = int(raw_ref_by) if raw_ref_by not in (None, "") else None
                 if existing is None:
                     self._exec(
                         """
@@ -349,7 +376,7 @@ class KohliDatabase:
                             uid,
                             role,
                             float(rec.get("access_expires_at", 0.0) or 0.0),
-                            rec.get("referred_by"),
+                            ref_by_int,
                             int(rec.get("referral_count", len(refs)) or 0),
                             json.dumps(refs),
                             1 if rec.get("expired_notified") else 0,
