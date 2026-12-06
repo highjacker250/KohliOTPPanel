@@ -93,6 +93,7 @@ shared_db = KohliDatabase(
     SETTINGS.db_path,
     data_dir=SETTINGS.data_dir,
     admin_ids=ADMIN_IDS,
+    database_url=SETTINGS.database_url,
 )
 shared_db.sync_from_legacy_json()
 
@@ -124,26 +125,38 @@ def _parse_channel_items(raw: str):
 
 
 def _load_required_channels():
+    db_val = shared_db.get_bot_state("required_channels")
+    if isinstance(db_val, list):
+        return [item for item in db_val if isinstance(item, dict) and item.get("id")]
     try:
         with open(FORCE_JOIN_FILE, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
         if isinstance(saved, list):
-            return [item for item in saved if isinstance(item, dict) and item.get("id")]
+            cleaned = [item for item in saved if isinstance(item, dict) and item.get("id")]
+            shared_db.set_bot_state("required_channels", cleaned)
+            return cleaned
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         pass
-    return list(DEFAULT_CHANNELS)
+    defaults = list(DEFAULT_CHANNELS)
+    shared_db.set_bot_state("required_channels", defaults)
+    return defaults
 
 
 def _save_required_channels():
-    try:
-        with open(FORCE_JOIN_FILE, "w", encoding="utf-8") as fh:
-            json.dump(REQUIRED_CHANNELS, fh, ensure_ascii=False, indent=2)
-        shared_db.set_bot_state("required_channels", REQUIRED_CHANNELS)
-    except OSError as exc:
-        logger.warning("could not save force-join channels: %s", exc)
+    shared_db.set_bot_state("required_channels", REQUIRED_CHANNELS)
+    if shared_db.mirror_json:
+        try:
+            with open(FORCE_JOIN_FILE, "w", encoding="utf-8") as fh:
+                json.dump(REQUIRED_CHANNELS, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            logger.warning("could not save force-join channels: %s", exc)
 
 
 def _load_user_ids():
+    db_users = shared_db.list_users()
+    ids = {int(u["user_id"]) for u in db_users}
+    if ids:
+        return ids
     try:
         with open(USER_IDS_FILE, "r", encoding="utf-8") as fh:
             values = json.load(fh)
@@ -153,14 +166,21 @@ def _load_user_ids():
 
 
 def _save_user_ids():
-    try:
-        with open(USER_IDS_FILE, "w", encoding="utf-8") as fh:
-            json.dump(sorted(known_users), fh)
-    except OSError as exc:
-        logger.warning("could not save user ids: %s", exc)
+    for uid in list(known_users):
+        if shared_db.get_user(uid) is None:
+            shared_db.upsert_user(uid)
+    if shared_db.mirror_json:
+        try:
+            with open(USER_IDS_FILE, "w", encoding="utf-8") as fh:
+                json.dump(sorted(known_users), fh)
+        except OSError as exc:
+            logger.warning("could not save user ids: %s", exc)
 
 
 def _load_maintenance_mode() -> bool:
+    db_val = shared_db.get_bot_state("maintenance_mode")
+    if isinstance(db_val, dict) and "enabled" in db_val:
+        return bool(db_val["enabled"])
     try:
         with open(MAINTENANCE_FILE, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
@@ -170,15 +190,19 @@ def _load_maintenance_mode() -> bool:
 
 
 def _save_maintenance_mode():
-    try:
-        with open(MAINTENANCE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"enabled": maintenance_mode}, fh)
-        shared_db.set_bot_state("maintenance_mode", {"enabled": maintenance_mode})
-    except OSError as exc:
-        logger.warning("could not save maintenance mode: %s", exc)
+    shared_db.set_bot_state("maintenance_mode", {"enabled": maintenance_mode})
+    if shared_db.mirror_json:
+        try:
+            with open(MAINTENANCE_FILE, "w", encoding="utf-8") as fh:
+                json.dump({"enabled": maintenance_mode}, fh)
+        except OSError as exc:
+            logger.warning("could not save maintenance mode: %s", exc)
 
 
 def _load_captcha_enabled() -> bool:
+    db_val = shared_db.get_bot_state("captcha_enabled")
+    if isinstance(db_val, dict) and "enabled" in db_val:
+        return bool(db_val["enabled"])
     try:
         with open(CAPTCHA_STATE_FILE, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
@@ -188,42 +212,46 @@ def _load_captcha_enabled() -> bool:
 
 
 def _save_captcha_enabled():
-    try:
-        with open(CAPTCHA_STATE_FILE, "w", encoding="utf-8") as fh:
-            json.dump({"enabled": captcha_enabled}, fh)
-        shared_db.set_bot_state("captcha_enabled", {"enabled": captcha_enabled})
-    except OSError as exc:
-        logger.warning("could not save captcha state: %s", exc)
+    shared_db.set_bot_state("captcha_enabled", {"enabled": captcha_enabled})
+    if shared_db.mirror_json:
+        try:
+            with open(CAPTCHA_STATE_FILE, "w", encoding="utf-8") as fh:
+                json.dump({"enabled": captcha_enabled}, fh)
+        except OSError as exc:
+            logger.warning("could not save captcha state: %s", exc)
 
 
 def _load_global_firebases():
-    try:
-        with open(GLOBAL_FB_FILE, "r", encoding="utf-8") as fh:
-            saved = json.load(fh)
-        if not isinstance(saved, list):
-            return []
-        out = []
-        for i, item in enumerate(saved):
-            if isinstance(item, dict) and item.get("url"):
-                u = str(item["url"]).strip().rstrip("/")
-                while u.endswith(".json"):
-                    u = u[:-5].rstrip("/")
-                if "firebaseio.com" in u or "firebasedatabase.app" in u:
-                    tag = str(item.get("tag") or f"FB{i + 1}")
-                    out.append((u, tag))
-        return out
-    except Exception:
+    saved = shared_db.get_bot_state("global_firebases")
+    if not isinstance(saved, list):
+        try:
+            with open(GLOBAL_FB_FILE, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except Exception:
+            saved = []
+    if not isinstance(saved, list):
         return []
+    out = []
+    for i, item in enumerate(saved):
+        if isinstance(item, dict) and item.get("url"):
+            u = str(item["url"]).strip().rstrip("/")
+            while u.endswith(".json"):
+                u = u[:-5].rstrip("/")
+            if "firebaseio.com" in u or "firebasedatabase.app" in u:
+                tag = str(item.get("tag") or f"FB{i + 1}")
+                out.append((u, tag))
+    return out
 
 
 def _save_global_firebases():
-    try:
-        payload = [{"url": url, "tag": tag} for url, tag in global_fb_list]
-        with open(GLOBAL_FB_FILE, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-        shared_db.set_bot_state("global_firebases", payload)
-    except OSError as exc:
-        logger.warning("could not save global firebases: %s", exc)
+    payload = [{"url": url, "tag": tag} for url, tag in global_fb_list]
+    shared_db.set_bot_state("global_firebases", payload)
+    if shared_db.mirror_json:
+        try:
+            with open(GLOBAL_FB_FILE, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            logger.warning("could not save global firebases: %s", exc)
 
 
 def _retag_global_firebases():
@@ -249,6 +277,20 @@ _referral_lock = asyncio.Lock()
 
 
 def _load_referral_db() -> Dict[str, dict]:
+    db_users = shared_db.list_users()
+    if db_users:
+        out: Dict[str, dict] = {}
+        for u in db_users:
+            out[str(u["user_id"])] = {
+                "access_expires_at": float(u.get("access_expires_at") or 0.0),
+                "referrals": list(u.get("referrals") or []),
+                "referred_by": u.get("referred_by"),
+                "referral_count": int(u.get("referral_count") or 0),
+                "expired_notified": False,
+                "cooldown_until": 0.0,
+                "captcha_verified": bool(u.get("captcha_verified")),
+            }
+        return out
     try:
         with open(REFERRAL_DB_FILE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -260,11 +302,12 @@ def _load_referral_db() -> Dict[str, dict]:
 
 
 def _save_referral_db():
-    try:
-        with open(REFERRAL_DB_FILE, "w", encoding="utf-8") as fh:
-            json.dump(REFERRAL_DB, fh, ensure_ascii=False, indent=2)
-    except OSError as exc:
-        logger.warning("could not save referral db: %s", exc)
+    if shared_db.mirror_json:
+        try:
+            with open(REFERRAL_DB_FILE, "w", encoding="utf-8") as fh:
+                json.dump(REFERRAL_DB, fh, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            logger.warning("could not save referral db: %s", exc)
 
 
 REFERRAL_DB: Dict[str, dict] = _load_referral_db()
@@ -506,6 +549,10 @@ def normalize_fb_url(url: str) -> Optional[str]:
 
 
 def _load_global_device_cache():
+    saved = shared_db.get_bot_state("global_device_cache")
+    if isinstance(saved, dict) and isinstance(saved.get("devices"), dict):
+        saved.setdefault("per_fb", {})
+        return saved
     try:
         with open(GLOBAL_DEVICE_CACHE_FILE, "r", encoding="utf-8") as fh:
             saved = json.load(fh)
@@ -521,15 +568,16 @@ def _load_global_device_cache():
 
 
 def _save_global_device_cache(cache):
-    try:
-        tmp = f"{GLOBAL_DEVICE_CACHE_FILE}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh, ensure_ascii=False)
-        os.replace(tmp, GLOBAL_DEVICE_CACHE_FILE)
-        shared_db.set_bot_state("global_device_cache", cache)
-        shared_db.sync_telemetry_for_enrolled((cache or {}).get("devices") or {})
-    except OSError as exc:
-        logger.warning("could not save device cache: %s", exc)
+    shared_db.set_bot_state("global_device_cache", cache)
+    shared_db.sync_telemetry_for_enrolled((cache or {}).get("devices") or {})
+    if shared_db.mirror_json:
+        try:
+            tmp = f"{GLOBAL_DEVICE_CACHE_FILE}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(cache, fh, ensure_ascii=False)
+            os.replace(tmp, GLOBAL_DEVICE_CACHE_FILE)
+        except OSError as exc:
+            logger.warning("could not save device cache: %s", exc)
 
 
 global_device_cache = _load_global_device_cache()

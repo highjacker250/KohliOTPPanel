@@ -1,4 +1,4 @@
-"""Shared SQLite WAL database and legacy JSON sync bridge for Kohli OTP."""
+"""Shared PostgreSQL / SQLite WAL database and legacy JSON sync bridge for Kohli OTP."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import json
 import os
 import secrets
 import sqlite3
+import ssl
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 def utc_now_iso() -> str:
@@ -41,215 +43,344 @@ def _hash_token(token: str) -> str:
 
 
 class KohliDatabase:
-    """Unified SQLite storage shared by the Telegram bot and Mini App backend."""
+    """Unified storage shared by the Telegram bot and Mini App backend.
 
-    def __init__(self, db_path: Path, data_dir: Optional[Path] = None, admin_ids: Optional[List[int]] = None):
+    Uses PostgreSQL when ``database_url`` is configured (recommended for Render
+    multi-service production) and falls back to SQLite WAL locally.
+    """
+
+    def __init__(
+        self,
+        db_path: Path,
+        data_dir: Optional[Path] = None,
+        admin_ids: Optional[List[int]] = None,
+        database_url: str = "",
+        mirror_json: Optional[bool] = None,
+    ):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.data_dir = Path(data_dir) if data_dir else self.db_path.parent.parent
         self.admin_ids = set(admin_ids or [])
+        self.database_url = (database_url or "").strip()
+        self.is_postgres = self.database_url.startswith(("postgres://", "postgresql://"))
+        self.backend_name = "postgresql" if self.is_postgres else "sqlite"
+        # Disable local JSON mirroring when using remote PostgreSQL across separate containers
+        self.mirror_json = (not self.is_postgres) if mirror_json is None else bool(mirror_json)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(
+        self._conn = self._connect()
+        self._init_schema()
+
+    def _connect(self) -> Any:
+        if self.is_postgres:
+            return self._connect_postgres()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(
             str(self.db_path),
             check_same_thread=False,
             isolation_level=None,
         )
-        self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _connect_postgres(self) -> Any:
+        import pg8000.dbapi
+
+        normalized = self.database_url.replace("postgres://", "postgresql://", 1)
+        parsed = urlparse(normalized)
+        qs = parse_qs(parsed.query)
+        sslmode = (qs.get("sslmode") or [""])[0].lower()
+        host = parsed.hostname or "localhost"
+        port = int(parsed.port or 5432)
+        user = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+        database = (parsed.path or "/").lstrip("/")
+
+        ssl_ctx = None
+        if sslmode in {"require", "verify-ca", "verify-full"} or ".render.com" in host:
+            ssl_ctx = ssl.create_default_context()
+
+        try:
+            conn = pg8000.dbapi.connect(
+                user=user,
+                password=password,
+                host=host,
+                port=port,
+                database=database,
+                ssl_context=ssl_ctx,
+                tcp_keepalive=True,
+                timeout=15,
+            )
+        except Exception:
+            if ssl_ctx is None and sslmode != "disable" and host not in {"localhost", "127.0.0.1"}:
+                conn = pg8000.dbapi.connect(
+                    user=user,
+                    password=password,
+                    host=host,
+                    port=port,
+                    database=database,
+                    ssl_context=ssl.create_default_context(),
+                    tcp_keepalive=True,
+                    timeout=15,
+                )
+            else:
+                raise
+        conn.autocommit = True
+        return conn
+
+    def _reconnect_postgres(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+        self._conn = self._connect_postgres()
+
+    def _adapt_sql(self, sql: str) -> str:
+        if not self.is_postgres:
+            return sql
+        return sql.replace("?", "%s")
+
+    def _exec(self, sql: str, params: tuple = ()) -> Any:
+        adapted = self._adapt_sql(sql)
+        try:
+            cur = self._conn.cursor()
+            cur.execute(adapted, params)
+            return cur
+        except Exception:
+            if self.is_postgres:
+                self._reconnect_postgres()
+                cur = self._conn.cursor()
+                cur.execute(adapted, params)
+                return cur
+            raise
+
+    def _fetchone_dict(self, sql: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
+        cur = self._exec(sql, params)
+        row = cur.fetchone()
+        if row is None:
+            return None
+        if not self.is_postgres:
+            return dict(row)
+        cols = [d[0] for d in cur.description]
+        return dict(zip(cols, row))
+
+    def _fetchall_dicts(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
+        cur = self._exec(sql, params)
+        rows = cur.fetchall()
+        if not rows:
+            return []
+        if not self.is_postgres:
+            return [dict(r) for r in rows]
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+    def ping(self) -> bool:
+        try:
+            with self._lock:
+                row = self._fetchone_dict("SELECT 1 AS ok")
+                return bool(row and row.get("ok") == 1)
+        except Exception:
+            return False
 
     def close(self) -> None:
         with self._lock:
-            self._conn.close()
+            try:
+                self._conn.close()
+            except Exception:
+                pass
 
     def _init_schema(self) -> None:
-        with self._lock:
-            cur = self._conn.cursor()
-            cur.execute("PRAGMA journal_mode=WAL;")
-            cur.execute("PRAGMA synchronous=NORMAL;")
-            cur.execute("PRAGMA busy_timeout=5000;")
-            cur.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id INTEGER PRIMARY KEY,
-                    username TEXT DEFAULT '',
-                    first_name TEXT DEFAULT 'User',
-                    last_name TEXT DEFAULT '',
-                    photo_url TEXT DEFAULT '',
-                    role TEXT DEFAULT 'user',
-                    access_expires_at REAL DEFAULT 0.0,
-                    referred_by INTEGER,
-                    referral_count INTEGER DEFAULT 0,
-                    referrals_json TEXT DEFAULT '[]',
-                    expired_notified INTEGER DEFAULT 0,
-                    cooldown_until REAL DEFAULT 0.0,
-                    captcha_verified INTEGER DEFAULT 0,
-                    force_join_verified INTEGER DEFAULT 0,
-                    last_seen_at TEXT DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
+        id_type = "SERIAL PRIMARY KEY" if self.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+        bigint_type = "BIGINT" if self.is_postgres else "INTEGER"
+        float_type = "DOUBLE PRECISION" if self.is_postgres else "REAL"
 
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token_hash TEXT PRIMARY KEY,
-                    user_id INTEGER NOT NULL,
-                    created_at REAL NOT NULL,
-                    expires_at REAL NOT NULL,
-                    revoked INTEGER DEFAULT 0,
-                    user_agent TEXT DEFAULT ''
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-
-                CREATE TABLE IF NOT EXISTS enrolled_devices (
-                    device_key TEXT PRIMARY KEY,
-                    panel_tag TEXT DEFAULT '',
-                    device_id TEXT NOT NULL,
-                    name TEXT DEFAULT '',
-                    phone TEXT DEFAULT '',
-                    network TEXT DEFAULT '—',
-                    android_version TEXT DEFAULT '—',
-                    battery TEXT DEFAULT '—',
-                    online INTEGER DEFAULT 0,
-                    owner_user_id INTEGER,
-                    consent_granted INTEGER DEFAULT 0,
-                    consent_scope TEXT DEFAULT 'shared_pool',
-                    consent_note TEXT DEFAULT '',
-                    enrolled_by INTEGER,
-                    enrolled_at TEXT NOT NULL,
-                    last_seen_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER,
-                    title TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    category TEXT DEFAULT 'info',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS notification_reads (
-                    notification_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    read_at TEXT NOT NULL,
-                    PRIMARY KEY (notification_id, user_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS activity_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER,
-                    action TEXT NOT NULL,
-                    target TEXT DEFAULT '',
-                    details_json TEXT DEFAULT '{}',
-                    source TEXT DEFAULT 'bot',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_activity_user_time ON activity_logs(user_id, id DESC);
-
-                CREATE TABLE IF NOT EXISTS user_settings (
-                    user_id INTEGER PRIMARY KEY,
-                    notifications_enabled INTEGER DEFAULT 1,
-                    auto_refresh_sec INTEGER DEFAULT 30,
-                    default_device_filter TEXT DEFAULT 'all',
-                    default_sort TEXT DEFAULT 'status',
-                    compact_cards INTEGER DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS bot_state (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                """
+        ddl_statements = [
+            f"""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id {bigint_type} PRIMARY KEY,
+                username TEXT DEFAULT '',
+                first_name TEXT DEFAULT 'User',
+                last_name TEXT DEFAULT '',
+                photo_url TEXT DEFAULT '',
+                role TEXT DEFAULT 'user',
+                access_expires_at {float_type} DEFAULT 0.0,
+                referred_by {bigint_type},
+                referral_count INTEGER DEFAULT 0,
+                referrals_json TEXT DEFAULT '[]',
+                expired_notified INTEGER DEFAULT 0,
+                cooldown_until {float_type} DEFAULT 0.0,
+                captcha_verified INTEGER DEFAULT 0,
+                force_join_verified INTEGER DEFAULT 0,
+                last_seen_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id {bigint_type} NOT NULL,
+                created_at {float_type} NOT NULL,
+                expires_at {float_type} NOT NULL,
+                revoked INTEGER DEFAULT 0,
+                user_agent TEXT DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+            f"""
+            CREATE TABLE IF NOT EXISTS enrolled_devices (
+                device_key TEXT PRIMARY KEY,
+                panel_tag TEXT DEFAULT '',
+                device_id TEXT NOT NULL,
+                name TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                network TEXT DEFAULT '—',
+                android_version TEXT DEFAULT '—',
+                battery TEXT DEFAULT '—',
+                online INTEGER DEFAULT 0,
+                owner_user_id {bigint_type},
+                consent_granted INTEGER DEFAULT 0,
+                consent_scope TEXT DEFAULT 'shared_pool',
+                consent_note TEXT DEFAULT '',
+                enrolled_by {bigint_type},
+                enrolled_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS notifications (
+                id {id_type},
+                user_id {bigint_type},
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                category TEXT DEFAULT 'info',
+                created_at TEXT NOT NULL
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS notification_reads (
+                notification_id INTEGER NOT NULL,
+                user_id {bigint_type} NOT NULL,
+                read_at TEXT NOT NULL,
+                PRIMARY KEY (notification_id, user_id)
+            )
+            """,
+            f"""
+            CREATE TABLE IF NOT EXISTS activity_logs (
+                id {id_type},
+                user_id {bigint_type},
+                action TEXT NOT NULL,
+                target TEXT DEFAULT '',
+                details_json TEXT DEFAULT '{{}}',
+                source TEXT DEFAULT 'bot',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_activity_user_time ON activity_logs(user_id, id DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS user_settings (
+                user_id {bigint_type} PRIMARY KEY,
+                notifications_enabled INTEGER DEFAULT 1,
+                auto_refresh_sec INTEGER DEFAULT 30,
+                default_device_filter TEXT DEFAULT 'all',
+                default_sort TEXT DEFAULT 'status',
+                compact_cards INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS bot_state (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ]
+
+        with self._lock:
+            if not self.is_postgres:
+                self._exec("PRAGMA journal_mode=WAL;")
+                self._exec("PRAGMA synchronous=NORMAL;")
+                self._exec("PRAGMA busy_timeout=5000;")
+            for stmt in ddl_statements:
+                self._exec(stmt)
 
     # ------------------------------------------------------------------
     # Legacy JSON sync
     # ------------------------------------------------------------------
     def sync_from_legacy_json(self) -> None:
-        """Import existing bot JSON files into SQLite without overwriting newer DB state."""
+        """Import existing local JSON files into database without overwriting newer DB state."""
         now = utc_now_iso()
         known_ids = _read_json(self.data_dir / "bot_users.json", [])
         referrals = _read_json(self.data_dir / "referrals.json", {})
 
         with self._lock:
-            self._conn.execute("BEGIN")
-            try:
-                all_ids = set()
-                if isinstance(known_ids, list):
-                    for uid in known_ids:
-                        try:
-                            all_ids.add(int(uid))
-                        except (TypeError, ValueError):
-                            pass
-                if isinstance(referrals, dict):
-                    for uid_str in referrals.keys():
-                        try:
-                            all_ids.add(int(uid_str))
-                        except (TypeError, ValueError):
-                            pass
+            all_ids = set()
+            if isinstance(known_ids, list):
+                for uid in known_ids:
+                    try:
+                        all_ids.add(int(uid))
+                    except (TypeError, ValueError):
+                        pass
+            if isinstance(referrals, dict):
+                for uid_str in referrals.keys():
+                    try:
+                        all_ids.add(int(uid_str))
+                    except (TypeError, ValueError):
+                        pass
 
-                for uid in all_ids:
-                    rec = referrals.get(str(uid), {}) if isinstance(referrals, dict) else {}
-                    if not isinstance(rec, dict):
-                        rec = {}
-                    role = "admin" if uid in self.admin_ids else "user"
-                    refs = rec.get("referrals") if isinstance(rec.get("referrals"), list) else []
-                    existing = self._conn.execute(
-                        "SELECT user_id FROM users WHERE user_id = ?", (uid,)
-                    ).fetchone()
-                    if existing is None:
-                        self._conn.execute(
-                            """
-                            INSERT INTO users (
-                                user_id, role, access_expires_at, referred_by,
-                                referral_count, referrals_json, expired_notified,
-                                cooldown_until, captcha_verified, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                uid,
-                                role,
-                                float(rec.get("access_expires_at", 0.0) or 0.0),
-                                rec.get("referred_by"),
-                                int(rec.get("referral_count", len(refs)) or 0),
-                                json.dumps(refs),
-                                1 if rec.get("expired_notified") else 0,
-                                float(rec.get("cooldown_until", 0.0) or 0.0),
-                                1 if rec.get("captcha_verified") else 0,
-                                now,
-                                now,
-                            ),
-                        )
+            for uid in all_ids:
+                rec = referrals.get(str(uid), {}) if isinstance(referrals, dict) else {}
+                if not isinstance(rec, dict):
+                    rec = {}
+                role = "admin" if uid in self.admin_ids else "user"
+                refs = rec.get("referrals") if isinstance(rec.get("referrals"), list) else []
+                existing = self._fetchone_dict(
+                    "SELECT user_id FROM users WHERE user_id = ?", (uid,)
+                )
+                if existing is None:
+                    self._exec(
+                        """
+                        INSERT INTO users (
+                            user_id, role, access_expires_at, referred_by,
+                            referral_count, referrals_json, expired_notified,
+                            cooldown_until, captcha_verified, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            uid,
+                            role,
+                            float(rec.get("access_expires_at", 0.0) or 0.0),
+                            rec.get("referred_by"),
+                            int(rec.get("referral_count", len(refs)) or 0),
+                            json.dumps(refs),
+                            1 if rec.get("expired_notified") else 0,
+                            float(rec.get("cooldown_until", 0.0) or 0.0),
+                            1 if rec.get("captcha_verified") else 0,
+                            now,
+                            now,
+                        ),
+                    )
 
-                # Sync bot_state keys if missing in SQLite
-                state_files = {
-                    "maintenance_mode": (self.data_dir / "maintenance_mode.json", {"enabled": False}),
-                    "captcha_enabled": (self.data_dir / "captcha_state.json", {"enabled": True}),
-                    "required_channels": (self.data_dir / "force_join_channels.json", []),
-                    "global_firebases": (self.data_dir / "global_firebases.json", []),
-                    "global_device_cache": (
-                        self.data_dir / "global_devices_cache.json",
-                        {"devices": {}, "online_count": 0, "offline_count": 0, "per_fb": {}, "updated_at": ""},
-                    ),
-                }
-                for key, (fpath, default_val) in state_files.items():
-                    if fpath.is_file():
-                        val = _read_json(fpath, default_val)
-                        self._conn.execute(
-                            """
-                            INSERT INTO bot_state (key, value_json, updated_at)
-                            VALUES (?, ?, ?)
-                            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
-                            """,
-                            (key, json.dumps(val, ensure_ascii=False), now),
-                        )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+            state_files = {
+                "maintenance_mode": (self.data_dir / "maintenance_mode.json", {"enabled": False}),
+                "captcha_enabled": (self.data_dir / "captcha_state.json", {"enabled": True}),
+                "required_channels": (self.data_dir / "force_join_channels.json", []),
+                "global_firebases": (self.data_dir / "global_firebases.json", []),
+                "global_device_cache": (
+                    self.data_dir / "global_devices_cache.json",
+                    {"devices": {}, "online_count": 0, "offline_count": 0, "per_fb": {}, "updated_at": ""},
+                ),
+            }
+            for key, (fpath, default_val) in state_files.items():
+                if fpath.is_file():
+                    val = _read_json(fpath, default_val)
+                    self._exec(
+                        """
+                        INSERT INTO bot_state (key, value_json, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO NOTHING
+                        """,
+                        (key, json.dumps(val, ensure_ascii=False), now),
+                    )
 
     # ------------------------------------------------------------------
     # Users & Access
@@ -272,11 +403,11 @@ class KohliDatabase:
         now = utc_now_iso()
         role = "admin" if user_id in self.admin_ids else "user"
         with self._lock:
-            existing = self._conn.execute(
+            existing = self._fetchone_dict(
                 "SELECT * FROM users WHERE user_id = ?", (user_id,)
-            ).fetchone()
+            )
             if existing is None:
-                self._conn.execute(
+                self._exec(
                     """
                     INSERT INTO users (
                         user_id, username, first_name, last_name, photo_url, role,
@@ -330,21 +461,21 @@ class KohliDatabase:
                     updates["force_join_verified"] = 1 if force_join_verified else 0
 
                 cols = ", ".join(f"{k} = ?" for k in updates.keys())
-                vals = list(updates.values()) + [user_id]
-                self._conn.execute(f"UPDATE users SET {cols} WHERE user_id = ?", vals)
+                vals = tuple(updates.values()) + (user_id,)
+                self._exec(f"UPDATE users SET {cols} WHERE user_id = ?", vals)
 
             return self.get_user(user_id)  # type: ignore[return-value]
 
     def get_user(self, user_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT * FROM users WHERE user_id = ?", (user_id,)
-            ).fetchone()
+            )
             if row is None:
                 return None
             return self._row_to_user(row)
 
-    def _row_to_user(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_user(self, row: Dict[str, Any]) -> Dict[str, Any]:
         uid = int(row["user_id"])
         is_admin = uid in self.admin_ids or row["role"] == "admin"
         expires_at = float(row["access_expires_at"] or 0.0)
@@ -376,14 +507,12 @@ class KohliDatabase:
 
     def list_users(self) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM users ORDER BY updated_at DESC"
-            ).fetchall()
+            rows = self._fetchall_dicts("SELECT * FROM users ORDER BY updated_at DESC")
             return [self._row_to_user(r) for r in rows]
 
     def count_users(self) -> int:
         with self._lock:
-            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            row = self._fetchone_dict("SELECT COUNT(*) AS cnt FROM users")
             return int(row["cnt"]) if row else 0
 
     def grant_user_access(self, user_id: int, seconds: int) -> Dict[str, Any]:
@@ -394,7 +523,7 @@ class KohliDatabase:
                 user = self.upsert_user(user_id)
             current = float(user["access_expires_at"] or 0.0)
             new_expiry = (now_epoch + seconds) if current < now_epoch else (current + seconds)
-            self._conn.execute(
+            self._exec(
                 "UPDATE users SET access_expires_at = ?, expired_notified = 0, updated_at = ? WHERE user_id = ?",
                 (new_expiry, utc_now_iso(), user_id),
             )
@@ -402,8 +531,10 @@ class KohliDatabase:
             return self.get_user(user_id)  # type: ignore[return-value]
 
     def _export_referrals_json_locked(self) -> None:
-        """Keep referrals.json and bot_users.json synchronized for legacy compatibility."""
-        rows = self._conn.execute("SELECT * FROM users").fetchall()
+        """Keep referrals.json and bot_users.json synchronized in local SQLite mode."""
+        if not self.mirror_json:
+            return
+        rows = self._fetchall_dicts("SELECT * FROM users")
         ref_db: Dict[str, dict] = {}
         user_ids: List[int] = []
         for r in rows:
@@ -434,7 +565,7 @@ class KohliDatabase:
         now = time.time()
         expires_at = now + ttl_seconds
         with self._lock:
-            self._conn.execute(
+            self._exec(
                 """
                 INSERT INTO sessions (token_hash, user_id, created_at, expires_at, revoked, user_agent)
                 VALUES (?, ?, ?, ?, 0, ?)
@@ -454,9 +585,9 @@ class KohliDatabase:
         token_hash = _hash_token(raw_token)
         now = time.time()
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
-            ).fetchone()
+            )
             if row is None or int(row["revoked"]) == 1:
                 return None
             if float(row["expires_at"]) <= now:
@@ -475,7 +606,7 @@ class KohliDatabase:
             return False
         token_hash = _hash_token(raw_token)
         with self._lock:
-            cur = self._conn.execute(
+            cur = self._exec(
                 "UPDATE sessions SET revoked = 1 WHERE token_hash = ? AND revoked = 0",
                 (token_hash,),
             )
@@ -484,10 +615,10 @@ class KohliDatabase:
     def count_active_sessions(self) -> int:
         now = time.time()
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT COUNT(*) AS cnt FROM sessions WHERE revoked = 0 AND expires_at > ?",
                 (now,),
-            ).fetchone()
+            )
             return int(row["cnt"]) if row else 0
 
     # ------------------------------------------------------------------
@@ -513,7 +644,7 @@ class KohliDatabase:
     ) -> Dict[str, Any]:
         now = utc_now_iso()
         with self._lock:
-            self._conn.execute(
+            self._exec(
                 """
                 INSERT INTO enrolled_devices (
                     device_key, panel_tag, device_id, name, phone, network,
@@ -569,7 +700,7 @@ class KohliDatabase:
             existing = self.get_enrolled_device_raw(device_key)
             if not existing:
                 return None
-            self._conn.execute(
+            self._exec(
                 """
                 UPDATE enrolled_devices
                 SET consent_granted = ?,
@@ -589,13 +720,12 @@ class KohliDatabase:
         now = utc_now_iso()
         updated = 0
         with self._lock:
-            enrolled_rows = self._conn.execute("SELECT device_key FROM enrolled_devices").fetchall()
+            enrolled_rows = self._fetchall_dicts("SELECT device_key FROM enrolled_devices")
             enrolled_keys = {r["device_key"] for r in enrolled_rows}
             for key, info in cached_devices.items():
                 if not isinstance(info, dict):
                     continue
                 raw = info.get("raw") or {}
-                # Auto-enroll ONLY if Firebase record carries explicit consent/enrollment flag
                 explicit_fb_consent = bool(raw.get("consent") is True or raw.get("enrolled") is True)
                 battery = raw.get("battery") or raw.get("batteryLevel") or "—"
                 if isinstance(battery, (int, float)):
@@ -603,7 +733,7 @@ class KohliDatabase:
                 network = str(raw.get("network") or raw.get("operator") or "—")
                 android_v = str(raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—")
                 if key in enrolled_keys:
-                    self._conn.execute(
+                    self._exec(
                         """
                         UPDATE enrolled_devices
                         SET name = ?, phone = ?, network = ?, android_version = ?,
@@ -642,9 +772,9 @@ class KohliDatabase:
 
     def get_enrolled_device_raw(self, device_key: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT * FROM enrolled_devices WHERE device_key = ?", (device_key,)
-            ).fetchone()
+            )
             return self._row_to_device(row) if row else None
 
     def get_consented_device(self, device_key: str, *, viewer_user_id: int, is_admin: bool) -> Optional[Dict[str, Any]]:
@@ -668,7 +798,7 @@ class KohliDatabase:
         order: str = "desc",
     ) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM enrolled_devices").fetchall()
+            rows = self._fetchall_dicts("SELECT * FROM enrolled_devices")
         items = [self._row_to_device(r) for r in rows]
 
         filtered: List[Dict[str, Any]] = []
@@ -716,7 +846,7 @@ class KohliDatabase:
 
         return filtered
 
-    def _row_to_device(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_device(self, row: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "device_key": row["device_key"],
             "panel_tag": row["panel_tag"] or "",
@@ -749,7 +879,17 @@ class KohliDatabase:
     ) -> int:
         now = utc_now_iso()
         with self._lock:
-            cur = self._conn.execute(
+            if self.is_postgres:
+                row = self._fetchone_dict(
+                    """
+                    INSERT INTO notifications (user_id, title, message, category, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    RETURNING id
+                    """,
+                    (user_id, title[:120], message[:1000], category[:24], now),
+                )
+                return int(row["id"]) if row else 0
+            cur = self._exec(
                 """
                 INSERT INTO notifications (user_id, title, message, category, created_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -760,7 +900,7 @@ class KohliDatabase:
 
     def list_notifications(self, user_id: int, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._fetchall_dicts(
                 """
                 SELECT n.*, CASE WHEN nr.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
                 FROM notifications n
@@ -771,7 +911,7 @@ class KohliDatabase:
                 LIMIT ?
                 """,
                 (user_id, user_id, max(1, min(limit, 100))),
-            ).fetchall()
+            )
             return [
                 {
                     "id": int(r["id"]),
@@ -787,7 +927,7 @@ class KohliDatabase:
 
     def count_unread_notifications(self, user_id: int) -> int:
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 """
                 SELECT COUNT(*) AS cnt
                 FROM notifications n
@@ -797,31 +937,39 @@ class KohliDatabase:
                   AND nr.user_id IS NULL
                 """,
                 (user_id, user_id),
-            ).fetchone()
+            )
             return int(row["cnt"]) if row else 0
 
     def mark_notifications_read(self, user_id: int, notification_id: Optional[int] = None) -> int:
         now = utc_now_iso()
         with self._lock:
             if notification_id is not None:
-                row = self._conn.execute(
+                row = self._fetchone_dict(
                     "SELECT id FROM notifications WHERE id = ? AND (user_id IS NULL OR user_id = ?)",
                     (notification_id, user_id),
-                ).fetchone()
+                )
                 if not row:
                     return 0
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)",
+                self._exec(
+                    """
+                    INSERT INTO notification_reads (notification_id, user_id, read_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (notification_id, user_id) DO NOTHING
+                    """,
                     (notification_id, user_id, now),
                 )
                 return 1
-            rows = self._conn.execute(
+            rows = self._fetchall_dicts(
                 "SELECT id FROM notifications WHERE user_id IS NULL OR user_id = ?",
                 (user_id,),
-            ).fetchall()
+            )
             for r in rows:
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO notification_reads (notification_id, user_id, read_at) VALUES (?, ?, ?)",
+                self._exec(
+                    """
+                    INSERT INTO notification_reads (notification_id, user_id, read_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (notification_id, user_id) DO NOTHING
+                    """,
                     (int(r["id"]), user_id, now),
                 )
             return len(rows)
@@ -840,7 +988,24 @@ class KohliDatabase:
     ) -> int:
         now = utc_now_iso()
         with self._lock:
-            cur = self._conn.execute(
+            if self.is_postgres:
+                row = self._fetchone_dict(
+                    """
+                    INSERT INTO activity_logs (user_id, action, target, details_json, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    RETURNING id
+                    """,
+                    (
+                        user_id,
+                        action[:80],
+                        target[:160],
+                        json.dumps(details or {}, ensure_ascii=False),
+                        source[:24],
+                        now,
+                    ),
+                )
+                return int(row["id"]) if row else 0
+            cur = self._exec(
                 """
                 INSERT INTO activity_logs (user_id, action, target, details_json, source, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -874,10 +1039,10 @@ class KohliDatabase:
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(max(1, min(limit, 200)))
         with self._lock:
-            rows = self._conn.execute(
+            rows = self._fetchall_dicts(
                 f"SELECT * FROM activity_logs {where} ORDER BY id DESC LIMIT ?",
-                params,
-            ).fetchall()
+                tuple(params),
+            )
             out = []
             for r in rows:
                 try:
@@ -902,9 +1067,9 @@ class KohliDatabase:
     # ------------------------------------------------------------------
     def get_user_settings(self, user_id: int) -> Dict[str, Any]:
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT * FROM user_settings WHERE user_id = ?", (user_id,)
-            ).fetchone()
+            )
             if row is None:
                 return {
                     "notifications_enabled": True,
@@ -938,7 +1103,7 @@ class KohliDatabase:
         now = utc_now_iso()
 
         with self._lock:
-            self._conn.execute(
+            self._exec(
                 """
                 INSERT INTO user_settings (
                     user_id, notifications_enabled, auto_refresh_sec,
@@ -961,9 +1126,9 @@ class KohliDatabase:
     # ------------------------------------------------------------------
     def get_bot_state(self, key: str, default: Any = None) -> Any:
         with self._lock:
-            row = self._conn.execute(
+            row = self._fetchone_dict(
                 "SELECT value_json FROM bot_state WHERE key = ?", (key,)
-            ).fetchone()
+            )
             if row is None:
                 return default
             try:
@@ -974,7 +1139,7 @@ class KohliDatabase:
     def set_bot_state(self, key: str, value: Any, mirror_filename: Optional[str] = None) -> None:
         now = utc_now_iso()
         with self._lock:
-            self._conn.execute(
+            self._exec(
                 """
                 INSERT INTO bot_state (key, value_json, updated_at)
                 VALUES (?, ?, ?)
@@ -982,5 +1147,5 @@ class KohliDatabase:
                 """,
                 (key, json.dumps(value, ensure_ascii=False), now),
             )
-        if mirror_filename:
+        if mirror_filename and self.mirror_json:
             atomic_write_json(self.data_dir / mirror_filename, value)

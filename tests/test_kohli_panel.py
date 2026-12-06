@@ -196,6 +196,50 @@ class TestProductionReadiness(unittest.TestCase):
             else:
                 os.environ["WEBAPP_URL"] = old_web
 
+    def test_render_config_and_port_env(self):
+        from config.settings import get_settings
+
+        render_yaml = (PROJECT_ROOT / "render.yaml").read_text(encoding="utf-8")
+        self.assertIn("kohli-otp-db", render_yaml)
+        self.assertIn("python -m backend.server", render_yaml)
+        self.assertIn('python "hellootp(1).py"', render_yaml)
+        self.assertIn("healthCheckPath: /api/health", render_yaml)
+        self.assertIn("DATABASE_URL", render_yaml)
+
+        gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
+        for sensitive in (".env", "config/.env", "*.db", "*.bak", "bot_users.json", "referrals.json"):
+            self.assertIn(sensitive, gitignore)
+
+        old_port = os.environ.get("PORT")
+        old_web = os.environ.get("WEBAPP_URL")
+        old_render_url = os.environ.get("RENDER_EXTERNAL_URL")
+        try:
+            os.environ["PORT"] = "10000"
+            os.environ["WEBAPP_URL"] = "kohli-otp-panel.onrender.com"
+            cfg = get_settings()
+            self.assertEqual(cfg.miniapp_host, "0.0.0.0")
+            self.assertEqual(cfg.miniapp_port, 10000)
+            self.assertEqual(cfg.webapp_url, "https://kohli-otp-panel.onrender.com")
+            self.assertTrue(cfg.is_https_webapp)
+
+            os.environ.pop("WEBAPP_URL", None)
+            os.environ["RENDER_EXTERNAL_URL"] = "https://kohli-otp-panel.onrender.com"
+            cfg2 = get_settings()
+            self.assertEqual(cfg2.webapp_url, "https://kohli-otp-panel.onrender.com")
+        finally:
+            if old_port is None:
+                os.environ.pop("PORT", None)
+            else:
+                os.environ["PORT"] = old_port
+            if old_web is None:
+                os.environ.pop("WEBAPP_URL", None)
+            else:
+                os.environ["WEBAPP_URL"] = old_web
+            if old_render_url is None:
+                os.environ.pop("RENDER_EXTERNAL_URL", None)
+            else:
+                os.environ["RENDER_EXTERNAL_URL"] = old_render_url
+
 
 class TestMiniAppAPI(AioHTTPTestCase):
     async def get_application(self):
@@ -242,6 +286,7 @@ class TestMiniAppAPI(AioHTTPTestCase):
             bot_token=TEST_BOT_TOKEN,
             admin_ids=[8912420883],
             webapp_url="https://example.trycloudflare.com",
+            database_url="",
             miniapp_host="127.0.0.1",
             miniapp_port=8080,
             session_ttl_seconds=3600,

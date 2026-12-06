@@ -107,16 +107,17 @@ def _require_admin(request: web.Request) -> Dict[str, Any]:
 async def handle_health(request: web.Request) -> web.Response:
     db: KohliDatabase = request.app[DB_KEY]
     settings: Settings = request.app[SETTINGS_KEY]
-    return web.json_response(
-        {
-            "ok": True,
-            "service": "kohli-otp-miniapp",
-            "bot_token_configured": bool(settings.bot_token),
-            "webapp_https_configured": settings.is_https_webapp,
-            "users_count": db.count_users(),
-            "active_sessions": db.count_active_sessions(),
-        }
-    )
+    db_ok = db.ping()
+    payload = {
+        "ok": db_ok,
+        "service": "kohli-otp-miniapp",
+        "db_backend": db.backend_name,
+        "bot_token_configured": bool(settings.bot_token),
+        "webapp_https_configured": settings.is_https_webapp,
+        "users_count": db.count_users() if db_ok else 0,
+        "active_sessions": db.count_active_sessions() if db_ok else 0,
+    }
+    return web.json_response(payload, status=200 if db_ok else 503)
 
 
 async def handle_auth_telegram(request: web.Request) -> web.Response:
@@ -766,7 +767,12 @@ def create_app(
 ) -> web.Application:
     """Create and configure the aiohttp web application for Kohli OTP Panel."""
     cfg = settings or get_settings()
-    database = db or KohliDatabase(cfg.db_path, data_dir=cfg.data_dir, admin_ids=cfg.admin_ids)
+    database = db or KohliDatabase(
+        cfg.db_path,
+        data_dir=cfg.data_dir,
+        admin_ids=cfg.admin_ids,
+        database_url=cfg.database_url,
+    )
     database.sync_from_legacy_json()
 
     static_dir = frontend_dir or (Path(__file__).resolve().parent.parent / "frontend")

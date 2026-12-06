@@ -1,40 +1,50 @@
-# KOHLI OTP BOT + TELEGRAM MINI APP — Termux & HTTPS Deployment Guide
+# KOHLI OTP BOT + TELEGRAM MINI APP — Deployment Guide
 
-## 1. Project Layout
+## 1. Project Architecture & Persistence
 
 All project files live inside `/storage/emulated/0/KohliOTPPanel/`:
 
-- `hellootp(1).py` — Existing Telegram bot (updated with `OPEN PANEL` `WebAppInfo` button, env-based secrets, and shared SQLite synchronization).
-- `hellootp(1).py.bak` — Automatic backup of the original bot source file.
-- `config/` — `.env.example` and `settings.py` environment loader.
-- `database/` — Shared SQLite WAL database (`kohli_otp.db`) + legacy JSON sync bridge.
-- `backend/` — `aiohttp` REST API, Telegram `initData` HMAC-SHA256 validation, session manager, and Firebase metadata sync.
+- `hellootp(1).py` — Existing Telegram bot (`open_panel_button` `WebAppInfo`, `/panel`, `/start`, `/admin`, env-based secrets, shared DB sync).
+- `hellootp(1).py.bak` — Backup of the original bot source file (ignored by git).
+- `backend/` — `aiohttp` Mini App backend (`python -m backend.server`), binds `0.0.0.0` and uses `PORT` (Render) or `MINIAPP_PORT` (local).
+- `database/` — Dual-backend persistence (`KohliDatabase`):
+  - **Production (Render):** Uses PostgreSQL (`DATABASE_URL`) via `pg8000` so both the `web` service and `worker` bot share the exact same persistent database across deploys.
+  - **Local / Termux:** Falls back to SQLite WAL (`DB_PATH`) when `DATABASE_URL` is unset.
 - `frontend/` — Mobile-first **KOHLI OTP PANEL** Mini App UI (`index.html`, `styles.css`, `app.js`).
-- `tests/` — Automated unit and API integration tests (`test_kohli_panel.py`).
+- `render.yaml` — Render Blueprint defining the managed PostgreSQL database, Python Web Service, and Telegram Bot Background Worker.
 
 ---
 
-## 2. Security Prerequisites
+## 2. Production Deployment on Render (`https://github.com/highjacker250/KohliOTPPanel`)
 
-1. **Rotate the previously hardcoded bot token** in `@BotFather` (`/revoke` or `/token`) if that token was ever shared or committed.
-2. Create your runtime environment file:
-   ```bash
-   cd /storage/emulated/0/KohliOTPPanel
-   cp config/.env.example config/.env
-   ```
-3. Edit `config/.env` and set:
-   - `BOT_TOKEN=<your_telegram_bot_token>`
-   - `ADMIN_IDS=<comma_separated_telegram_user_ids>`
-   - `WEBAPP_URL=https://<your-public-https-domain>`
-   - `MINIAPP_HOST=0.0.0.0`
-   - `MINIAPP_PORT=8080`
+### Why PostgreSQL Instead of SQLite on Render
+Render `web` and `worker` services run in separate containers with ephemeral local disks, and a Render Persistent Disk can only attach to a single service. Using Render Managed PostgreSQL (`kohli-otp-db`) via `DATABASE_URL` ensures zero ephemeral data loss and real-time synchronization between the bot and Mini App.
 
-Never put `BOT_TOKEN` in any file under `frontend/`.
+### Step-by-Step Render Blueprint Setup
+1. Push your code to `https://github.com/highjacker250/KohliOTPPanel` (`.gitignore` excludes `.env`, `config/.env`, `*.db`, `*.bak`, and runtime JSON files).
+2. In the [Render Dashboard](https://dashboard.render.com/), click **New + → Blueprint**.
+3. Connect repository `highjacker250/KohliOTPPanel` and select `render.yaml`.
+4. Render will create:
+   - **`kohli-otp-db`** — Managed PostgreSQL database (`plan: free`).
+   - **`kohli-otp-panel`** — Python Web Service (`python -m backend.server`, health check `/api/health`).
+   - **`kohli-otp-bot`** — Python Background Worker (`python "hellootp(1).py"`).
+   > **Note on Render Plans:** Render requires a paid plan (e.g. `starter`) for `type: worker` services.
+5. When prompted for `sync: false` environment variables on **both** `kohli-otp-panel` and `kohli-otp-bot`, set:
+   - `BOT_TOKEN`: Your Telegram Bot Token from `@BotFather` (rotate any previously exposed token first).
+   - `ADMIN_IDS`: Your Telegram numeric user ID(s), e.g. `8912420883`.
+   - `WEBAPP_URL` (on `kohli-otp-panel`): After the first deploy, set to your public HTTPS URL (e.g. `https://kohli-otp-panel.onrender.com`). Note `config/settings.py` also falls back to Render's `RENDER_EXTERNAL_URL` automatically on the web service, and `kohli-otp-bot` receives the web service host via `fromService` and prefixes `https://` automatically.
+6. Verify deployment health:
+   - Open `https://<your-service>.onrender.com/api/health` and confirm:
+     `"ok": true`, `"db_backend": "postgresql"`, `"bot_token_configured": true`, `"webapp_https_configured": true`.
+7. Configure `@BotFather`:
+   - `/mybots` → select your bot → **Bot Settings → Menu Button** → set URL to `https://<your-service>.onrender.com`.
+   - Test `/start` and `/panel` in Telegram and tap **`🚀 OPEN PANEL`**.
 
 ---
 
-## 3. Termux Installation (Android)
+## 3. Local Termux Installation & Run Commands (Android)
 
+### Prerequisites & Dependencies
 ```bash
 pkg update && pkg upgrade -y
 pkg install -y python git openssl
@@ -42,61 +52,38 @@ cd /storage/emulated/0/KohliOTPPanel
 pip install -r requirements.txt
 ```
 
-> **Termux storage note:** If Termux cannot access `/storage/emulated/0/`, run `termux-setup-storage` once and grant storage permission.
-
----
-
-## 4. Running the System
-
-You need two processes (or two Termux sessions / `tmux` panes):
-
-### Terminal 1 — Start the Mini App Backend + Frontend Server
+### Environment Setup
 ```bash
 cd /storage/emulated/0/KohliOTPPanel
-python -m backend.server
+cp config/.env.example config/.env
 ```
-This starts the API and serves `frontend/` on `http://0.0.0.0:8080`.
-Verify locally:
-```bash
-python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/api/health').read().decode())"
-```
+Edit `config/.env` and set `BOT_TOKEN`, `ADMIN_IDS`, and `WEBAPP_URL` (leave `DATABASE_URL` empty to use local SQLite at `database/kohli_otp.db`).
 
-### Terminal 2 — Expose Public HTTPS URL (Required by Telegram Mini Apps)
-Telegram requires an **HTTPS** URL for `WebAppInfo` buttons.
-
-#### Option A: Cloudflare Quick Tunnel (Recommended, No Account Needed)
-```bash
-pkg install -y cloudflared
-cloudflared tunnel --url http://127.0.0.1:8080
-```
-Copy the printed `https://xxxx.trycloudflare.com` URL into `config/.env` as:
-```env
-WEBAPP_URL=https://xxxx.trycloudflare.com
-```
-
-#### Option B: Named Cloudflare Tunnel / Reverse Proxy / VPS
-Point your HTTPS domain (e.g. `https://panel.yourdomain.com`) to port `8080` via Nginx/Caddy/Cloudflare Tunnel with valid TLS.
-
-### Terminal 3 — Start the Existing Telegram Bot
-After updating `WEBAPP_URL` in `config/.env`:
-```bash
-cd /storage/emulated/0/KohliOTPPanel
-python "hellootp(1).py"
-```
+### Run Commands
+1. **Terminal 1 — Mini App Backend + Frontend:**
+   ```bash
+   cd /storage/emulated/0/KohliOTPPanel
+   python -m backend.server
+   ```
+   Verify health locally:
+   ```bash
+   python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/api/health').read().decode())"
+   ```
+2. **Terminal 2 — Public HTTPS Tunnel (for local testing with Telegram):**
+   ```bash
+   pkg install -y cloudflared
+   cloudflared tunnel --url http://127.0.0.1:8080
+   ```
+   Copy the `https://xxxx.trycloudflare.com` URL into `WEBAPP_URL` in `config/.env`.
+3. **Terminal 3 — Telegram Bot:**
+   ```bash
+   cd /storage/emulated/0/KohliOTPPanel
+   python "hellootp(1).py"
+   ```
 
 ---
 
-## 5. Telegram Bot & Mini App Configuration (`@BotFather`)
-
-1. Open `@BotFather` in Telegram → `/mybots` → select your bot.
-2. **Bot Settings → Menu Button → Configure Menu Button**:
-   - Set URL to your `WEBAPP_URL` (e.g. `https://xxxx.trycloudflare.com`)
-   - Set button text to `Open Panel`
-3. Users can also tap **`🚀 OPEN PANEL`** directly inside `/start`, `/panel`, or `/admin`.
-
----
-
-## 6. Running Automated Tests
+## 4. Automated Test Suite
 
 ```bash
 cd /storage/emulated/0/KohliOTPPanel

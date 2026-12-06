@@ -64,6 +64,7 @@ class Settings:
     bot_token: str
     admin_ids: List[int]
     webapp_url: str
+    database_url: str
     miniapp_host: str
     miniapp_port: int
     session_ttl_seconds: int
@@ -89,15 +90,22 @@ def get_settings() -> Settings:
     raw_token = os.getenv("BOT_TOKEN", "").strip()
     if raw_token in {"replace_with_your_telegram_bot_token", "YOUR_BOT_TOKEN"}:
         raw_token = ""
-    raw_webapp = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+    raw_webapp = (
+        os.getenv("WEBAPP_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    ).rstrip("/")
     if raw_webapp in {"https://your-domain.example", "https://xxxx.trycloudflare.com"}:
         raw_webapp = ""
+    elif raw_webapp and "://" not in raw_webapp and "." in raw_webapp:
+        raw_webapp = f"https://{raw_webapp}"
+    raw_port = os.getenv("PORT", "").strip() or os.getenv("MINIAPP_PORT", "8080").strip()
     return Settings(
         bot_token=raw_token,
         admin_ids=_parse_int_list(os.getenv("ADMIN_IDS", "8912420883"), [8912420883]),
         webapp_url=raw_webapp,
-        miniapp_host=os.getenv("MINIAPP_HOST", "0.0.0.0").strip(),
-        miniapp_port=int(os.getenv("MINIAPP_PORT", "8080")),
+        database_url=os.getenv("DATABASE_URL", "").strip(),
+        miniapp_host=os.getenv("MINIAPP_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        miniapp_port=int(raw_port),
         session_ttl_seconds=int(os.getenv("SESSION_TTL_SECONDS", "86400")),
         init_data_max_age_seconds=int(os.getenv("INIT_DATA_MAX_AGE_SECONDS", "600")),
         db_path=db_path,
