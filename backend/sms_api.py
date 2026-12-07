@@ -7,7 +7,7 @@ from aiohttp import web
 
 from backend.server import DB_KEY, _json_error, _require_auth
 from services.device_manager import list_devices, logout_all_other_devices, logout_one_device
-from services.sms_fetcher import _clean_base_url, fetch_all_messages, fetch_device_messages
+from services.sms_fetcher import _clean_base_url, _split_url_and_auth, fetch_all_messages, fetch_device_messages
 
 log = logging.getLogger("SMSAPI")
 
@@ -44,10 +44,11 @@ async def handle_sms_fetch(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return _json_error(400, "INVALID_JSON", "Invalid JSON")
-    fb_url = _normalize_fb_url((body or {}).get("fb_url"))
+    raw_url = (body or {}).get("fb_url")
+    fb_url, inline_auth = _split_url_and_auth(str(raw_url or ""), (body or {}).get("auth"))
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
-    auth = _resolve_fb_auth(db, fb_url, (body or {}).get("auth"))
+    auth = _resolve_fb_auth(db, fb_url, inline_auth)
     msgs = await fetch_all_messages(fb_url, auth)
     new_only = _store_history(db, fb_url, msgs)
     return web.json_response(
@@ -83,10 +84,11 @@ async def handle_sms_numbers(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
-    fb_url = _normalize_fb_url((body or {}).get("fb_url"))
+    raw_url = (body or {}).get("fb_url")
+    fb_url, inline_auth = _split_url_and_auth(str(raw_url or ""), (body or {}).get("auth"))
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
-    auth = _resolve_fb_auth(db, fb_url, (body or {}).get("auth"))
+    auth = _resolve_fb_auth(db, fb_url, inline_auth)
     msgs = await fetch_all_messages(fb_url, auth)
     with_nums = [
         m for m in msgs if m.get("type") == "incoming" and m.get("number") and m["number"] != "Unknown"
@@ -111,7 +113,7 @@ async def handle_sms_device(request: web.Request) -> web.Response:
     _require_auth(request)
     db = request.app[DB_KEY]
     dev_id = request.match_info["dev_id"]
-    fb_url = _normalize_fb_url(request.query.get("fb_url", ""))
+    fb_url, inline_auth = _split_url_and_auth(request.query.get("fb_url", ""), request.query.get("auth"))
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
     raw_limit = request.query.get("limit")
@@ -123,7 +125,7 @@ async def handle_sms_device(request: web.Request) -> web.Response:
                 limit = parsed_limit
         except ValueError:
             return _json_error(422, "VALIDATION_ERROR", "limit must be an integer")
-    auth = _resolve_fb_auth(db, fb_url, request.query.get("auth"))
+    auth = _resolve_fb_auth(db, fb_url, inline_auth)
     msgs = await fetch_device_messages(fb_url, dev_id, auth, limit=limit)
     return web.json_response({"ok": True, "device_id": dev_id, "total": len(msgs), "messages": msgs})
 

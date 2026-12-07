@@ -1637,6 +1637,11 @@ h1, h2, h3, .brand-title, .stat-val {
   gap: 4px;
 }
 
+.sms-time {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
 .sms-list > .muted.small {
   padding: 24px 12px;
   text-align: center;

@@ -27,6 +27,7 @@
     lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     inboxIn: '<path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
     inboxOut: '<path d="M12 15V3"/><path d="m16 7-4-4-4 4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   };
 
   function svgIcon(name, size = 16) {
@@ -1509,7 +1510,7 @@
 
   function formatSmsTime(m) {
     if (m.dateTime && String(m.dateTime).trim()) return String(m.dateTime).trim();
-    const rawTs = Number(m.timestamp || 0);
+    const rawTs = Number(m.timestamp || m.id || 0);
     if (rawTs > 0) {
       const tsMs = rawTs < 1e11 ? rawTs * 1000 : rawTs;
       try {
@@ -1523,6 +1524,7 @@
         });
       } catch (_) {}
     }
+    if (m.date || m.time) return [m.date, m.time].filter(Boolean).join(" ");
     return "Unknown time";
   }
 
@@ -1541,7 +1543,7 @@
           </div>
           <div class="sms-body">${escapeHtml(m.body || "")}</div>
           <div class="sms-meta">
-            <small>${escapeHtml(timeStr)}</small>
+            <small class="sms-time">${svgIcon("clock", 12)}<span>${escapeHtml(timeStr)}</span></small>
             ${m.device_id ? `<small>• ${escapeHtml(m.device_id)}</small>` : ""}
             ${m.carrier && m.carrier !== "Unknown" ? `<small>• ${escapeHtml(m.carrier)}</small>` : ""}
           </div>
