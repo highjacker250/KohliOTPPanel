@@ -1,7 +1,4 @@
-"""
-SMS Fetcher — Firebase devices/messages se saare inbox/outbox fetch karta hai.
-Purane messages bhi, naye bhi. Normalized dict return karta hai.
-"""
+"""SMS Fetcher — Firebase devices/messages fetch + normalize."""
 
 import aiohttp
 import asyncio
@@ -33,20 +30,13 @@ async def _fb_get(url: str, auth: Optional[str] = None, timeout: int = 10) -> Op
 
 
 async def fetch_all_messages(fb_url: str, auth: Optional[str] = None) -> List[Dict[str, Any]]:
-    """
-    Saare devices ke saare messages fetch karo.
-    Returns: [{device_id, type, sender, body, number, carrier, timestamp, dateTime, raw_key, is_pinned}]
-    """
     devices = await _fb_get(f"{fb_url.rstrip('/')}/devices.json", auth)
     if not devices or not isinstance(devices, dict):
         return []
 
     device_keys = [k for k, v in devices.items() if isinstance(v, dict)]
     tasks = [
-        _fb_get(
-            f"{fb_url.rstrip('/')}/messages/{dev_id}.json?orderBy=%22%24key%22&limitToLast=300",
-            auth
-        )
+        _fb_get(f"{fb_url.rstrip('/')}/messages/{dev_id}.json?orderBy=%22%24key%22&limitToLast=300", auth)
         for dev_id in device_keys
     ]
     msg_dicts = await asyncio.gather(*tasks, return_exceptions=True)
@@ -88,10 +78,7 @@ async def fetch_all_messages(fb_url: str, auth: Optional[str] = None) -> List[Di
 
 
 async def fetch_device_messages(fb_url: str, dev_id: str, auth: Optional[str] = None, limit: int = 300) -> List[Dict[str, Any]]:
-    msgs_raw = await _fb_get(
-        f"{fb_url.rstrip('/')}/messages/{dev_id}.json?orderBy=%22%24key%22&limitToLast={limit}",
-        auth
-    )
+    msgs_raw = await _fb_get(f"{fb_url.rstrip('/')}/messages/{dev_id}.json?orderBy=%22%24key%22&limitToLast={limit}", auth)
     if not isinstance(msgs_raw, dict):
         return []
     results = []
