@@ -3,7 +3,7 @@
 import logging
 from aiohttp import web
 
-from backend.sms_fetcher import fetch_all_messages, fetch_device_messages
+from services.sms_fetcher import fetch_all_messages, fetch_device_messages
 from backend.server import DB_KEY, _require_auth, _json_error
 from services.device_manager import list_devices, logout_one_device, logout_all_other_devices
 
@@ -108,4 +108,4 @@ async def handle_devices_logout_all(request):
     res = await logout_all_other_devices(phone)
     if res.get("status") != "success":
         return web.json_response({"ok": False, "error": res.get("reason")}, status=500)
-    return web.json_response({"ok": True, "logged_out_count": res["logged_out_count"]})w
+    return web.json_response({"ok": True, "logged_out_count": res["logged_out_count"]})2
