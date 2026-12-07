@@ -1325,17 +1325,28 @@ async def login_key_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     target_uid = uid
     if update.message and update.message.text and " " in update.message.text:
         arg = update.message.text.split(maxsplit=1)[1].strip()
-        try:
-            target_uid = int(arg)
-            if shared_db.get_user(target_uid) is None:
-                shared_db.upsert_user(target_uid)
-        except ValueError:
-            await _safe_send_html(
-                context.bot,
-                update.effective_chat.id,
-                _bold_blockquote("Usage: <code>/loginkey</code> or <code>/loginkey &lt;user_id&gt;</code>"),
-            )
-            return
+        if arg.lower() == "user":
+            import secrets as _secrets
+            target_uid = 9000000000 + _secrets.randbelow(900000000)
+            while shared_db.is_admin(target_uid) or shared_db.get_user(target_uid) is not None:
+                target_uid = 9000000000 + _secrets.randbelow(900000000)
+            shared_db.upsert_user(target_uid, username=f"user_{target_uid % 100000}", first_name="Panel User")
+            shared_db.grant_user_access(target_uid, 86400)
+        else:
+            try:
+                target_uid = int(arg)
+                if shared_db.get_user(target_uid) is None:
+                    shared_db.upsert_user(target_uid)
+            except ValueError:
+                await _safe_send_html(
+                    context.bot,
+                    update.effective_chat.id,
+                    _bold_blockquote("Usage: <code>/loginkey</code>, <code>/loginkey user</code>, or <code>/loginkey &lt;user_id&gt;</code>"),
+                )
+                return
+
+    is_target_admin = _is_admin(target_uid)
+    key_label = "ADMIN LOGIN KEY (Do NOT share!)" if is_target_admin else f"USER LOGIN KEY (UID {target_uid})"
 
     msg = await _safe_send_html(
         context.bot,
@@ -1347,7 +1358,7 @@ async def login_key_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shared_db.log_audit(actor_user_id=uid, action="bot_issue_login_key", target=str(target_uid), source="bot")
     kb = InlineKeyboardMarkup([[open_panel_button("OPEN PANEL")]])
     fallback = _bold_blockquote(
-        f"{tg_emoji('KEY_LOGIN')} ADMIN LOGIN KEY\n\n"
+        f"{tg_emoji('KEY_LOGIN')} {key_label}\n\n"
         f"Target User: <code>{target_uid}</code>\n"
         f"Key: <code>{issued['key']}</code>\n"
         f"{tg_emoji('TIMER_CLOCK')} Valid for 10 minutes (single-use)"

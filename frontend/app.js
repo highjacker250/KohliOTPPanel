@@ -95,7 +95,6 @@
     stats: "Statistics",
     devices: "Devices",
     "device-detail": "Device Details",
-    sms: "SMS Inbox",
     profile: "Profile",
     notifications: "Notifications",
     activity: "Activity History",
@@ -178,6 +177,14 @@
     "solar-gold",
     "arctic-cyan",
   ]);
+  const THEME_COMPANIONS = {
+    "obsidian-violet": { badge: "JUJUTSU KAISEN", name: "Satoru Gojo", avatar: "SG" },
+    "crimson-mecha": { badge: "DEATH NOTE", name: "Ryuk & Light", avatar: "RL" },
+    "arctic-cyan": { badge: "SOLO LEVELING", name: "Sung Jin-woo", avatar: "SJ" },
+    "solar-gold": { badge: "EDGERUNNERS", name: "Lucy & David", avatar: "LD" },
+    "anime-sakura": { badge: "CYBER SAKURA", name: "Sakura Haruno", avatar: "SH" },
+    "cyber-emerald": { badge: "MATRIX PROTOCOL", name: "Tactical AI", avatar: "TA" },
+  };
   const THEME_STORAGE_KEY = "kohli_otp_theme";
 
   function applyTheme(themeId) {
@@ -188,6 +195,11 @@
     if ($("theme-switcher-top")) $("theme-switcher-top").value = chosen;
     if ($("theme-switcher-login")) $("theme-switcher-login").value = chosen;
     if ($("active-theme-pill")) $("active-theme-pill").textContent = chosen.replace("-", " ").toUpperCase();
+    const comp = THEME_COMPANIONS[chosen] || THEME_COMPANIONS["obsidian-violet"];
+    if ($("sidebar-theme-badge")) $("sidebar-theme-badge").textContent = comp.badge;
+    if ($("companion-avatar-icon")) $("companion-avatar-icon").textContent = comp.avatar;
+    if ($("companion-name")) $("companion-name").textContent = comp.name;
+    if ($("companion-badge")) $("companion-badge").textContent = comp.badge;
     document.querySelectorAll("#theme-gallery .theme-card").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.settheme === chosen);
     });
@@ -344,6 +356,7 @@
   function setChromeVisible(visible) {
     $("top-bar").classList.toggle("hidden", !visible);
     $("bottom-nav").classList.toggle("hidden", !visible);
+    document.body.classList.toggle("is-authenticated", Boolean(visible));
   }
 
   function updateNavActive(screen) {
@@ -539,7 +552,6 @@
       case "stats": loadStats(); break;
       case "devices": loadDevices(); break;
       case "device-detail": loadDeviceDetail(); break;
-      case "sms": loadSmsScreen(); break;
       case "profile": loadProfile(); break;
       case "notifications": loadNotifications(); break;
       case "activity": loadActivity(); break;
@@ -901,9 +913,6 @@
       });
       if ($("device-sms-title")) {
         $("device-sms-title").textContent = `${d.name || d.device_id} — Messages`;
-      }
-      if ($("device-sms-fb-url")) {
-        $("device-sms-fb-url").value = d.fb_url || ($("sms-fb-url") ? $("sms-fb-url").value : "") || "";
       }
       $("device-detail-card").innerHTML = `
         <div class="card-head">
@@ -1486,93 +1495,26 @@
   async function loadDeviceSms(forceReload = false) {
     const d = state.selectedDevice;
     const listEl = $("device-sms-list");
-    const fbInput = $("device-sms-fb-url");
     if (!d || !listEl) return;
-    let fbUrl = (fbInput ? fbInput.value.trim() : "") || d.fb_url || "";
-    if (!fbUrl) {
-      try {
-        const res = await api("/api/admin/firebases");
-        const match = (res.firebases || []).find(
-          (f) => String(f.tag || "").toUpperCase() === String(d.panel_tag || "").toUpperCase()
-        ) || (res.firebases || [])[0];
-        if (match && match.url) {
-          fbUrl = match.url;
-          if (fbInput) fbInput.value = fbUrl;
-        }
-      } catch (_) {}
-    }
-    if (!fbUrl && !d.device_key) {
-      listEl.innerHTML = `<div class="muted small">Enter the Firebase RTDB URL above and click Load to view messages for ${escapeHtml(d.device_id)}.</div>`;
-      if ($("device-sms-count")) $("device-sms-count").textContent = "No Firebase URL";
+    if (!d.device_key || !d.device_id) {
+      listEl.innerHTML = `<div class="muted small">Device key missing for ${escapeHtml(d.device_id || "device")}.</div>`;
+      if ($("device-sms-count")) $("device-sms-count").textContent = "Unavailable";
       return;
     }
     if (!forceReload && state.selectedDeviceSms && state.selectedDeviceSms.length) {
       renderDeviceSmsList();
       return;
     }
-    listEl.innerHTML = `<div class="muted small">Loading all messages for ${escapeHtml(d.device_id)}...</div>`;
+    listEl.innerHTML = `<div class="muted small">Loading messages for ${escapeHtml(d.device_id)}...</div>`;
     try {
       const devId = encodeURIComponent(d.device_id);
-      const q = fbUrl
-        ? `fb_url=${encodeURIComponent(fbUrl)}`
-        : `device_key=${encodeURIComponent(d.device_key)}`;
+      const q = `device_key=${encodeURIComponent(d.device_key)}`;
       const res = await api(`/api/sms/device/${devId}?${q}`);
       const msgs = (res.messages || []).filter(
         (m) => !m.device_id || String(m.device_id) === String(d.device_id)
       );
       state.selectedDeviceSms = msgs;
       renderDeviceSmsList();
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  // ===== SMS SCREEN (NEW) =====
-  async function loadSmsScreen() {
-    const fbInput = $("sms-fb-url");
-    if (!fbInput || fbInput.value) return;
-    try {
-      const res = await api("/api/admin/firebases");
-      if (res.firebases && res.firebases.length) {
-        fbInput.value = res.firebases[0].url || "";
-      }
-    } catch (_) {}
-  }
-
-  async function fetchSmsNumbers() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading numbers...</div>`;
-    try {
-      const res = await api("/api/sms/numbers", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
-      renderSmsMessages(res.messages || [], listEl);
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  async function fetchSmsAll() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading all messages...</div>`;
-    try {
-      const res = await api("/api/sms/fetch", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
-      renderSmsMessages(res.messages || [], listEl);
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  async function fetchSmsHistory() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading history...</div>`;
-    try {
-      const res = await api("/api/sms/history", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
-      renderSmsMessages(res.history || [], listEl);
     } catch (err) {
       listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
     }
@@ -1697,9 +1639,6 @@
     if (m) m.classList.add("hidden");
   }
 
-  window.fetchSmsAll = fetchSmsAll;
-  window.fetchSmsNumbers = fetchSmsNumbers;
-  window.fetchSmsHistory = fetchSmsHistory;
   window.openManageDevices = openManageDevices;
   window.logoutDevice = logoutDevice;
   window.logoutAllOtherDevices = logoutAllOtherDevices;
@@ -1786,10 +1725,30 @@
     if ($("btn-issue-login-key")) {
       $("btn-issue-login-key").onclick = async () => {
         try {
-          const res = await api("/api/auth/issue-key", { method: "POST" });
+          const targetInput = $("profile-issue-target-uid");
+          const rawUid = targetInput ? targetInput.value.trim() : "";
+          const payload = rawUid ? { user_id: Number(rawUid) } : {};
+          const res = await api("/api/auth/issue-key", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
           $("profile-issued-key").value = res.login_key.key;
           $("profile-key-wrap").classList.remove("hidden");
-          showToast("One-time login key generated (10m)");
+          const label = res.target_is_admin ? "Admin key generated (keep private)" : "User login key generated (10m)";
+          showToast(label);
+        } catch (err) { showToast(err.message); }
+      };
+    }
+    if ($("btn-issue-admin-key")) {
+      $("btn-issue-admin-key").onclick = async () => {
+        try {
+          const res = await api("/api/auth/issue-key", {
+            method: "POST",
+            body: JSON.stringify({ as_self_admin: true }),
+          });
+          $("profile-issued-key").value = res.login_key.key;
+          $("profile-key-wrap").classList.remove("hidden");
+          showToast("Admin self key generated — do not share!");
         } catch (err) { showToast(err.message); }
       };
     }
@@ -2131,14 +2090,25 @@
         showToast(`Theme: ${btn.dataset.settheme.replace("-", " ")}`);
       });
     });
+    if ($("btn-adm-create-key-user")) {
+      $("btn-adm-create-key-user").onclick = async () => {
+        try {
+          const kr = await api("/api/auth/issue-key", { method: "POST", body: JSON.stringify({}) });
+          $("adm-issued-key-label").textContent = `Standard User Key (UID ${kr.login_key.user_id}, 10m single-use)`;
+          $("adm-issued-key-val").value = kr.login_key.key;
+          $("adm-issued-key-box").classList.remove("hidden");
+          showToast("Standard user login key generated (non-admin)");
+        } catch (err) { showToast(err.message); }
+      };
+    }
     if ($("btn-adm-create-key-self")) {
       $("btn-adm-create-key-self").onclick = async () => {
         try {
-          const kr = await api("/api/auth/issue-key", { method: "POST", body: JSON.stringify({}) });
-          $("adm-issued-key-label").textContent = "Admin Self Key (10m single-use)";
+          const kr = await api("/api/auth/issue-key", { method: "POST", body: JSON.stringify({ as_self_admin: true }) });
+          $("adm-issued-key-label").textContent = "ADMIN Self Key (10m single-use — Do NOT share!)";
           $("adm-issued-key-val").value = kr.login_key.key;
           $("adm-issued-key-box").classList.remove("hidden");
-          showToast("Admin login key generated");
+          showToast("Admin login key generated — do not share!");
         } catch (err) { showToast(err.message); }
       };
     }

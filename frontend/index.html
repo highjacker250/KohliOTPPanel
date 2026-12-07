@@ -8,10 +8,12 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261207d" />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@500;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=20261207e" />
 </head>
 <body>
+  <div class="ambient-glow ambient-tl" aria-hidden="true"></div>
+  <div class="ambient-glow ambient-br" aria-hidden="true"></div>
   <canvas id="fx-stage" class="fx-stage" aria-hidden="true"></canvas>
   <div class="scanlines" aria-hidden="true"></div>
   <div id="app" class="app-shell">
@@ -23,19 +25,20 @@
         <div class="brand">
           <div class="brand-mark" id="brand-mark-icon"></div>
           <div>
-            <div class="brand-title">KOHLI OTP</div>
-            <div class="brand-sub" id="top-subtitle">Overview</div>
+            <div class="brand-title">KOHLI <span class="brand-slash">//</span> OTP</div>
+            <div class="brand-sub mono" id="top-subtitle">OVERVIEW</div>
           </div>
         </div>
       </div>
       <div class="top-right">
+        <span class="pill pill-live mono top-status-pill" id="topbar-active-pill"><span class="dot on pulse"></span><span>ACTIVE</span></span>
         <select id="theme-switcher-top" class="select select-compact theme-select" aria-label="Theme">
-          <option value="obsidian-violet">Obsidian Violet</option>
+          <option value="obsidian-violet">Purple Magic</option>
           <option value="anime-sakura">Anime Sakura</option>
           <option value="cyber-emerald">Cyber Emerald</option>
-          <option value="crimson-mecha">Crimson Mecha</option>
-          <option value="solar-gold">Solar Gold</option>
-          <option value="arctic-cyan">Arctic Cyan</option>
+          <option value="crimson-mecha">Crimson Shadow</option>
+          <option value="solar-gold">Cyber Neon</option>
+          <option value="arctic-cyan">Neon Blue</option>
         </select>
         <button id="btn-top-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh"></button>
         <button id="btn-top-notif" class="icon-btn notif-btn" type="button" title="Notifications" aria-label="Notifications">
@@ -45,31 +48,38 @@
       </div>
     </header>
 
-    <!-- Navigation Drawer -->
+    <!-- Navigation Drawer / Desktop Sidebar -->
     <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
     <aside id="nav-drawer" class="nav-drawer surface hidden" aria-label="Navigation menu">
       <div class="drawer-header">
         <div class="brand">
           <div class="brand-mark" id="drawer-mark-icon"></div>
           <div>
-            <div class="brand-title">KOHLI OTP</div>
-            <div class="brand-sub">Control Panel</div>
+            <div class="brand-title">KOHLI <span class="brand-slash">//</span> OTP</div>
+            <div class="brand-sub mono">CONTROL PANEL</div>
           </div>
         </div>
         <button id="btn-close-drawer" class="icon-btn" type="button" aria-label="Close menu"></button>
       </div>
+      <div class="sidebar-theme-strip mono" id="sidebar-theme-badge">JUJUTSU KAISEN</div>
       <nav class="drawer-nav">
-        <button class="nav-item" data-screen="dashboard" data-icon="home" type="button">Home</button>
+        <button class="nav-item" data-screen="dashboard" data-icon="home" type="button">Overview</button>
         <button class="nav-item" data-screen="stats" data-icon="barChart" type="button">Statistics</button>
         <button class="nav-item" data-screen="devices" data-icon="smartphone" type="button">Devices</button>
-        <button class="nav-item" data-screen="sms" data-icon="activity" type="button">SMS Inbox</button>
         <button class="nav-item hidden" id="drawer-admin-btn" data-screen="admin" data-icon="shield" type="button">Admin Panel</button>
         <button class="nav-item" data-screen="notifications" data-icon="bell" type="button">Notifications</button>
         <button class="nav-item" data-screen="activity" data-icon="activity" type="button">Activity History</button>
-        <button class="nav-item" data-screen="profile" data-icon="user" type="button">Profile</button>
+        <button class="nav-item" data-screen="profile" data-icon="user" type="button">User Profile</button>
         <button class="nav-item" data-screen="settings" data-icon="settings" type="button">Settings</button>
         <button class="nav-item nav-danger" data-screen="logout" data-icon="logOut" type="button">Logout</button>
       </nav>
+      <div class="companion-card">
+        <div class="companion-avatar" id="companion-avatar-icon">SG</div>
+        <div class="companion-meta">
+          <div class="companion-name" id="companion-name">Satoru Gojo</div>
+          <div class="companion-badge mono" id="companion-badge">JUJUTSU KAISEN</div>
+        </div>
+      </div>
     </aside>
 
     <!-- Main Content -->
@@ -90,12 +100,12 @@
                 </div>
               </div>
               <select id="theme-switcher-login" class="select select-compact theme-select" aria-label="Select visual theme">
-                <option value="obsidian-violet">Obsidian Violet</option>
+                <option value="obsidian-violet">Purple Magic</option>
                 <option value="anime-sakura">Anime Sakura</option>
                 <option value="cyber-emerald">Cyber Emerald</option>
-                <option value="crimson-mecha">Crimson Mecha</option>
-                <option value="solar-gold">Solar Gold</option>
-                <option value="arctic-cyan">Arctic Cyan</option>
+                <option value="crimson-mecha">Crimson Shadow</option>
+                <option value="solar-gold">Cyber Neon</option>
+                <option value="arctic-cyan">Neon Blue</option>
               </select>
             </div>
 
@@ -148,7 +158,7 @@
             <div>
               <div class="pill-row">
                 <span class="pill" id="dash-role-pill">MEMBER</span>
-                <span class="pill pill-live" id="dash-countdown-pill">SYNCED</span>
+                <span class="pill pill-live" id="dash-session-pill">SYNCED</span>
               </div>
               <h2 id="dash-greeting" class="hero-title-fx">Welcome</h2>
               <p class="muted" id="dash-access-line">Loading access status...</p>
@@ -338,30 +348,6 @@
         <div id="device-list" class="device-grid"></div>
       </section>
 
-      <!-- 5. SMS INBOX (NEW) -->
-      <section id="screen-sms" class="screen hidden">
-        <div class="section-bar surface bracket-frame">
-          <div>
-            <h2>SMS Inbox &amp; Numbers</h2>
-            <p class="muted small">Real-time OTP extraction &amp; Firebase message stream</p>
-          </div>
-        </div>
-
-        <div class="surface card filter-card">
-          <label class="label" for="sms-fb-url">Firebase URL</label>
-          <div class="copy-row">
-            <input id="sms-fb-url" class="input" placeholder="https://xxx-default-rtdb.firebaseio.com" />
-          </div>
-          <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-            <button class="btn btn-primary btn-sm" type="button" onclick="fetchSmsAll()">Load All Messages</button>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="fetchSmsNumbers()">Only Numbers</button>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="fetchSmsHistory()">Stored History</button>
-          </div>
-        </div>
-
-        <div id="sms-msg-list" class="sms-list list-stack"></div>
-      </section>
-
       <!-- Enroll Consent Modal -->
       <div id="enroll-modal" class="modal hidden" role="dialog" aria-modal="true">
         <div class="modal-card surface">
@@ -445,14 +431,13 @@
               <h3 id="device-sms-title">Device SMS &amp; Messages</h3>
               <span class="muted small mono" id="device-sms-count">0 messages</span>
             </div>
-            <div class="chip-group" id="device-sms-filter-chips">
-              <button class="chip active" data-devsms="all" type="button">All</button>
-              <button class="chip" data-devsms="numbers" type="button">Numbers</button>
+            <div class="btn-row">
+              <div class="chip-group" id="device-sms-filter-chips">
+                <button class="chip active" data-devsms="all" type="button">All</button>
+                <button class="chip" data-devsms="numbers" type="button">Numbers</button>
+              </div>
+              <button id="btn-device-sms-load" class="btn btn-ghost btn-sm" type="button">Reload</button>
             </div>
-          </div>
-          <div class="copy-row" style="margin-bottom:10px">
-            <input id="device-sms-fb-url" class="input mono" placeholder="https://xxx-default-rtdb.firebaseio.com" />
-            <button id="btn-device-sms-load" class="btn btn-primary btn-sm" type="button">Load</button>
           </div>
           <div id="device-sms-list" class="sms-list list-stack"></div>
         </div>
@@ -498,10 +483,14 @@
         </div>
         <div id="profile-issue-key-card" class="surface card form-stack admin-only-block hidden">
           <div class="card-head" style="margin-bottom:0">
-            <h3>Admin Key Generator</h3>
-            <button id="btn-issue-login-key" class="btn btn-primary btn-sm" type="button">Generate Key</button>
+            <h3>Login Key Generator</h3>
+            <div class="btn-row">
+              <button id="btn-issue-login-key" class="btn btn-primary btn-sm" type="button">Generate User Key</button>
+              <button id="btn-issue-admin-key" class="btn btn-danger btn-sm" type="button">Admin Key</button>
+            </div>
           </div>
-          <p class="muted small" style="margin:0">Administrators only: mint a single-use 10-minute key for Mini App login.</p>
+          <p class="muted small" style="margin:0">Generate User Key creates a standard non-admin user key (safe to share). Admin Key opens your admin account.</p>
+          <input id="profile-issue-target-uid" class="input mono" placeholder="Optional Telegram User ID (leave blank for standard user)" />
           <div id="profile-key-wrap" class="copy-row hidden">
             <input id="profile-issued-key" class="input mono" readonly />
             <button id="btn-copy-issued-key" class="btn btn-ghost btn-sm" type="button">Copy</button>
@@ -728,7 +717,10 @@
           <div class="surface card">
             <div class="card-head">
               <h3>Registered Users &amp; Roles</h3>
-              <button id="btn-adm-create-key-self" class="btn btn-ghost btn-sm" type="button">Mint My Key</button>
+              <div class="btn-row">
+                <button id="btn-adm-create-key-user" class="btn btn-primary btn-sm" type="button">Generate User Key</button>
+                <button id="btn-adm-create-key-self" class="btn btn-danger btn-sm" type="button">Admin Key</button>
+              </div>
             </div>
             <div id="adm-issued-key-box" class="token-result hidden" style="margin-top:0;margin-bottom:12px">
               <div class="label" id="adm-issued-key-label">Issued Login Key (10m single-use)</div>
@@ -834,7 +826,6 @@
       <button class="bnav-item active" data-screen="dashboard" data-icon="home" type="button"><span class="bnav-icon"></span><small>Home</small></button>
       <button class="bnav-item" data-screen="stats" data-icon="barChart" type="button"><span class="bnav-icon"></span><small>Stats</small></button>
       <button class="bnav-item" data-screen="devices" data-icon="smartphone" type="button"><span class="bnav-icon"></span><small>Devices</small></button>
-      <button class="bnav-item" data-screen="sms" data-icon="activity" type="button"><span class="bnav-icon"></span><small>SMS</small></button>
       <button class="bnav-item hidden" id="bnav-admin-btn" data-screen="admin" data-icon="shield" type="button"><span class="bnav-icon"></span><small>Admin</small></button>
       <button class="bnav-item" data-screen="profile" data-icon="user" type="button"><span class="bnav-icon"></span><small>Profile</small></button>
     </nav>
@@ -846,6 +837,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script src="/app.js?v=20261207d"></script>
+  <script src="/app.js?v=20261207e"></script>
 </body>
 </html>

@@ -338,20 +338,37 @@ async def handle_auth_issue_key(request: web.Request) -> web.Response:
         body = {}
 
     raw_target = (body or {}).get("user_id")
-    if raw_target is None or str(raw_target).strip() == "":
-        target_uid = admin_uid
-    else:
+    as_self_admin = bool((body or {}).get("as_self_admin", False))
+    if raw_target is not None and str(raw_target).strip() != "":
         try:
             target_uid = int(raw_target)
         except (TypeError, ValueError):
             return _json_error(422, "VALIDATION_ERROR", "Valid numeric user_id is required.")
         if db.get_user(target_uid) is None:
             db.upsert_user(target_uid)
+    elif as_self_admin:
+        target_uid = admin_uid
+    else:
+        # Default to a non-admin standard member account so sharing keys never grants Admin access
+        import secrets as _secrets
+        target_uid = 9000000000 + _secrets.randbelow(900000000)
+        while db.is_admin(target_uid) or db.get_user(target_uid) is not None:
+            target_uid = 9000000000 + _secrets.randbelow(900000000)
+        db.upsert_user(target_uid, username=f"user_{target_uid % 100000}", first_name="Panel User")
+        db.grant_user_access(target_uid, 86400)
 
     issued = db.create_login_key(target_uid, ttl_seconds=600)
+    target_is_admin = db.is_admin(target_uid)
     db.log_activity(user_id=admin_uid, action="admin_issue_login_key", target=str(target_uid), source="miniapp")
     db.log_audit(actor_user_id=admin_uid, action="admin_issue_login_key", target=str(target_uid), source="miniapp")
-    return web.json_response({"ok": True, "login_key": issued, "target_user_id": target_uid})
+    return web.json_response(
+        {
+            "ok": True,
+            "login_key": issued,
+            "target_user_id": target_uid,
+            "target_is_admin": target_is_admin,
+        }
+    )
 
 
 async def handle_auth_logout(request: web.Request) -> web.Response:
@@ -762,22 +779,8 @@ async def handle_device_detail(request: web.Request) -> web.Response:
     if not device:
         return _json_error(404, "DEVICE_NOT_FOUND", "Consented device not found or access denied.")
 
-    device_out = dict(device)
-    if user["is_admin"]:
-        fb_url = ""
-        cache_dev = ((db.get_bot_state("global_device_cache", {}) or {}).get("devices") or {}).get(device["device_key"])
-        if isinstance(cache_dev, dict) and cache_dev.get("fb_url"):
-            fb_url = str(cache_dev["fb_url"]).strip()
-        if not fb_url and device.get("panel_tag"):
-            tag = str(device["panel_tag"]).strip().upper()
-            for idx, fb in enumerate(db.get_bot_state("global_firebases", []) or [], start=1):
-                if isinstance(fb, dict) and str(fb.get("tag") or f"FB{idx}").strip().upper() == tag:
-                    fb_url = str(fb.get("url") or "").strip()
-                    break
-        device_out["fb_url"] = fb_url
-
     events = db.list_consent_records(device["device_uid"], limit=20)
-    return web.json_response({"ok": True, "device": device_out, "events": events})
+    return web.json_response({"ok": True, "device": device, "events": events})
 
 
 async def _perform_firebase_sync(db: KohliDatabase) -> Dict[str, Any]:
