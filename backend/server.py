@@ -25,6 +25,7 @@ from backend.firebase_sync import (
 from backend import sms_api  # 🆕 NEW IMPORT
 from config.settings import Settings, get_settings
 from database.db import DEFAULT_ONLINE_THRESHOLD_SEC, KohliDatabase
+from backend import sms_api
 
 logger = logging.getLogger("KohliMiniAppAPI")
 
