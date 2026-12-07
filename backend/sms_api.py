@@ -108,4 +108,4 @@ async def handle_devices_logout_all(request):
     res = await logout_all_other_devices(phone)
     if res.get("status") != "success":
         return web.json_response({"ok": False, "error": res.get("reason")}, status=500)
-    return web.json_response({"ok": True, "logged_out_count": res["logged_out_count"]})2
+    return web.json_response({"ok": True, "logged_out_count": res["logged_out_count"]})
