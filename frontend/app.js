@@ -25,6 +25,8 @@
     signal: '<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/>',
     zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
     lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    inboxIn: '<path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
+    inboxOut: '<path d="M12 15V3"/><path d="m16 7-4-4-4 4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
   };
 
   function svgIcon(name, size = 16) {
@@ -1390,7 +1392,7 @@
 
   async function fetchSmsNumbers() {
     const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
     const listEl = $("sms-msg-list");
     listEl.innerHTML = `<div class="muted small">Loading numbers...</div>`;
     try {
@@ -1403,7 +1405,7 @@
 
   async function fetchSmsAll() {
     const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
     const listEl = $("sms-msg-list");
     listEl.innerHTML = `<div class="muted small">Loading all messages...</div>`;
     try {
@@ -1416,7 +1418,7 @@
 
   async function fetchSmsHistory() {
     const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    if (!fbUrl) return showToast("Enter a Firebase RTDB URL");
     const listEl = $("sms-msg-list");
     listEl.innerHTML = `<div class="muted small">Loading history...</div>`;
     try {
@@ -1432,10 +1434,11 @@
     container.innerHTML = msgs.map((m) => {
       const isIn = m.type === "incoming";
       const numClass = m.number && m.number !== "Unknown" ? "text-green" : "text-red";
+      const dirIcon = svgIcon(isIn ? "inboxIn" : "inboxOut", 15);
       return `
         <div class="surface sms-msg ${isIn ? "incoming" : "outgoing"}">
           <div class="sms-head">
-            <span class="sms-sender">${isIn ? "📥 " : "📤 "}${escapeHtml(m.sender || "Unknown")}</span>
+            <span class="sms-sender"><span class="sms-dir-icon ${isIn ? "text-green" : "text-amber"}">${dirIcon}</span><span>${escapeHtml(m.sender || "Unknown")}</span></span>
             <span class="sms-number ${numClass}">${escapeHtml(m.number || "Unknown")}</span>
           </div>
           <div class="sms-body">${escapeHtml((m.body || "").slice(0, 300))}</div>

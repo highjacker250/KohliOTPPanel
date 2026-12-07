@@ -17,32 +17,34 @@
   --text-muted: #a19bb8;
   --accent: #7c3aed;
   --accent-bright: #8b5cf6;
+  --accent-container: #2a154d;
   --accent-fg: #ffffff;
   --accent-soft: rgba(124, 58, 237, 0.18);
-  --accent-text: #c4b5fd;
+  --accent-glow: rgba(124, 58, 237, 0.45);
+  --accent-text: #ddd6fe;
   --focus-ring: #c4b5fd;
   --green: #10b981;
-  --green-soft: rgba(16, 185, 129, 0.12);
-  --green-border: rgba(16, 185, 129, 0.36);
+  --green-soft: rgba(16, 185, 129, 0.14);
+  --green-border: rgba(16, 185, 129, 0.38);
   --green-text: #6ee7b7;
-  --red: #ef4444;
-  --red-soft: rgba(239, 68, 68, 0.14);
-  --red-border: rgba(239, 68, 68, 0.4);
-  --red-text: #fca5a5;
+  --red: #f43f5e;
+  --red-soft: rgba(244, 63, 94, 0.14);
+  --red-border: rgba(244, 63, 94, 0.42);
+  --red-text: #fecdd3;
   --amber: #f59e0b;
   --amber-soft: rgba(245, 158, 11, 0.14);
   --amber-border: rgba(245, 158, 11, 0.42);
-  --amber-text: #fcd34d;
+  --amber-text: #fde68a;
   --cyan: #06b6d4;
   --cyan-soft: rgba(6, 182, 212, 0.14);
   --cyan-border: rgba(6, 182, 212, 0.42);
-  --cyan-text: #67e8f9;
+  --cyan-text: #a5f3fc;
   --warn-bg: rgba(245, 158, 11, 0.08);
   --warn-border: rgba(245, 158, 11, 0.42);
-  --unread-bg: rgba(124, 58, 237, 0.12);
-  --shadow-surface: 0 8px 28px rgba(3, 2, 10, 0.52);
-  --shadow-elevated: 0 20px 52px rgba(3, 2, 12, 0.68);
-  --radius: 12px;
+  --unread-bg: rgba(124, 58, 237, 0.14);
+  --shadow-surface: 0 12px 32px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-elevated: 0 20px 52px rgba(3, 2, 12, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --radius: 14px;
   --radius-sm: 8px;
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-display: 'Space Grotesk', sans-serif;
@@ -69,7 +71,9 @@
   --text-muted: #c9abc2;
   --accent: #ec4899;
   --accent-bright: #f472b6;
+  --accent-container: #500724;
   --accent-soft: rgba(236, 72, 153, 0.2);
+  --accent-glow: rgba(236, 72, 153, 0.45);
   --accent-text: #fbcfe8;
   --focus-ring: #fbcfe8;
   --font-display: 'Chakra Petch', sans-serif;
@@ -91,8 +95,10 @@
   --text-muted: #86b3a0;
   --accent: #10b981;
   --accent-bright: #34d399;
+  --accent-container: #063726;
   --accent-fg: #032217;
   --accent-soft: rgba(16, 185, 129, 0.18);
+  --accent-glow: rgba(16, 185, 129, 0.42);
   --accent-text: #6ee7b7;
   --focus-ring: #6ee7b7;
   --font-display: 'Chakra Petch', sans-serif;
@@ -114,7 +120,9 @@
   --text-muted: #c298a1;
   --accent: #e11d48;
   --accent-bright: #f43f5e;
+  --accent-container: #4c0519;
   --accent-soft: rgba(225, 29, 72, 0.2);
+  --accent-glow: rgba(225, 29, 72, 0.45);
   --accent-text: #fda4af;
   --focus-ring: #fda4af;
   --font-display: 'Orbitron', sans-serif;
@@ -136,8 +144,10 @@
   --text-muted: #b8aa88;
   --accent: #d97706;
   --accent-bright: #f59e0b;
+  --accent-container: #451a03;
   --accent-fg: #180f02;
   --accent-soft: rgba(245, 158, 11, 0.18);
+  --accent-glow: rgba(245, 158, 11, 0.42);
   --accent-text: #fde68a;
   --focus-ring: #fde68a;
   --font-display: 'Syne', sans-serif;
@@ -159,7 +169,9 @@
   --text-muted: #93b0cb;
   --accent: #0284c7;
   --accent-bright: #06b6d4;
+  --accent-container: #082f49;
   --accent-soft: rgba(6, 182, 212, 0.18);
+  --accent-glow: rgba(6, 182, 212, 0.42);
   --accent-text: #7dd3fc;
   --focus-ring: #7dd3fc;
   --font-display: 'Chakra Petch', sans-serif;
@@ -207,6 +219,20 @@ body::before {
   z-index: -1;
   pointer-events: none;
   opacity: 0.78;
+}
+
+.scanlines {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.016) 0px,
+    rgba(255, 255, 255, 0.016) 1px,
+    transparent 1px,
+    transparent 3px
+  );
 }
 
 @media (max-width: 600px) {
@@ -611,12 +637,17 @@ h1, h2, h3, .brand-title, .stat-val {
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .btn-primary {
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent-container), var(--accent), var(--accent-bright));
   color: var(--accent-fg);
+  box-shadow: 0 8px 24px -6px var(--accent-glow);
 }
 
 .btn-primary:hover {
-  background: var(--accent-bright);
+  filter: brightness(1.08);
+}
+
+.btn-primary:active {
+  transform: scale(0.985);
 }
 
 .btn-danger {
@@ -1011,14 +1042,15 @@ h1, h2, h3, .brand-title, .stat-val {
 
 .bottom-nav {
   position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-  max-width: 956px;
+  left: 10px;
+  right: 10px;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  max-width: 960px;
   margin: 0 auto;
   z-index: 25;
   display: flex;
   justify-content: space-around;
+  gap: 4px;
   padding: 6px;
   border-radius: 16px;
 }
@@ -1035,8 +1067,9 @@ h1, h2, h3, .brand-title, .stat-val {
   justify-content: center;
   gap: 3px;
   padding: 6px 4px;
-  border-radius: 10px;
+  border-radius: 12px;
   cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .bnav-item small {
@@ -1045,8 +1078,9 @@ h1, h2, h3, .brand-title, .stat-val {
 }
 
 .bnav-item.active {
-  color: var(--text-main);
-  background: var(--accent-soft);
+  color: var(--accent-fg);
+  background: var(--accent);
+  box-shadow: 0 4px 16px -4px var(--accent-glow);
 }
 
 .drawer-backdrop {
@@ -1111,7 +1145,9 @@ h1, h2, h3, .brand-title, .stat-val {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(4, 6, 15, 0.8);
+  background: rgba(4, 6, 15, 0.82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
   padding: 16px;
@@ -1124,6 +1160,12 @@ h1, h2, h3, .brand-title, .stat-val {
   padding: 18px;
   max-height: 90vh;
   overflow-y: auto;
+  animation: modalEnter 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes modalEnter {
+  from { opacity: 0; transform: scale(0.97) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 .toast {
@@ -1132,13 +1174,21 @@ h1, h2, h3, .brand-title, .stat-val {
   bottom: 84px;
   transform: translateX(-50%);
   z-index: 80;
-  padding: 10px 16px;
+  padding: 10px 18px;
   border-radius: 999px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
   color: var(--text-main);
-  font-size: 0.82rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
   font-weight: 600;
+  animation: toastEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toastEnter {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .bar-track {
@@ -1378,9 +1428,23 @@ h1, h2, h3, .brand-title, .stat-val {
   padding-top: 12px;
   border-top: 1px solid var(--border-hairline);
   text-align: center;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   color: var(--text-muted);
   font-weight: 600;
+}
+
+.trust-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.trust-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .detail-tabs {
@@ -1411,7 +1475,7 @@ h1, h2, h3, .brand-title, .stat-val {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fx-stage {
+  .fx-stage, .scanlines {
     display: none !important;
   }
   *, *::before, *::after {
@@ -1466,13 +1530,13 @@ h1, h2, h3, .brand-title, .stat-val {
 }
 
 .sms-msg {
-  padding: 12px 14px;
+  padding: 14px;
   border-radius: var(--radius);
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  border-left: 3px solid var(--accent);
+  border-left: 4px solid var(--accent);
   box-shadow: var(--shadow-surface);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
   position: relative;
   overflow-wrap: break-word;
   word-break: break-word;
@@ -1501,7 +1565,10 @@ h1, h2, h3, .brand-title, .stat-val {
 }
 
 .sms-sender {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-main);
   white-space: nowrap;
@@ -1510,12 +1577,18 @@ h1, h2, h3, .brand-title, .stat-val {
   max-width: 60%;
 }
 
+.sms-dir-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
 .sms-number {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
   font-weight: 700;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
+  padding: 3px 9px;
+  border-radius: 999px;
   background: var(--bg-muted);
   border: 1px solid var(--border-hairline);
 }

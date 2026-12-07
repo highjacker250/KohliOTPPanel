@@ -13,6 +13,7 @@
 </head>
 <body>
   <canvas id="fx-stage" class="fx-stage" aria-hidden="true"></canvas>
+  <div class="scanlines" aria-hidden="true"></div>
   <div id="app" class="app-shell">
     <!-- Top Bar -->
     <header id="top-bar" class="top-bar surface hidden">
@@ -132,9 +133,9 @@
             </div>
 
             <div class="login-trust-grid">
-              <span>Encrypted</span>
-              <span>Realtime</span>
-              <span>High Speed</span>
+              <div class="trust-item"><span class="trust-icon text-violet" data-svg="shield"></span><span>Encrypted</span></div>
+              <div class="trust-item"><span class="trust-icon text-green" data-svg="activity"></span><span>Realtime</span></div>
+              <div class="trust-item"><span class="trust-icon text-amber" data-svg="zap"></span><span>High Speed</span></div>
             </div>
           </div>
         </div>
@@ -341,7 +342,7 @@
         <div class="section-bar surface bracket-frame">
           <div>
             <h2>SMS Inbox &amp; Numbers</h2>
-            <p class="muted small">Purane + naye messages — Airtel/Jio/BSNL/Vi numbers auto-extracted</p>
+            <p class="muted small">Real-time OTP extraction &amp; Firebase message stream</p>
           </div>
         </div>
 
@@ -806,8 +807,8 @@
   </div>
 
   <!-- Custom Modal (NEW) -->
-  <div id="custom-modal" class="modal hidden">
-    <div class="modal-card surface" id="custom-modal-body"></div>
+  <div id="custom-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card surface bracket-frame" id="custom-modal-body"></div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
