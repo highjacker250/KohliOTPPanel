@@ -204,16 +204,19 @@ async def run_combined_service(
     finally:
         logger.info("Graceful shutdown initiated for combined service...")
         stop_event.set()
+
         if not bot_task.done():
             try:
                 await asyncio.wait_for(bot_task, timeout=15.0)
             except asyncio.TimeoutError:
                 bot_task.cancel()
                 await asyncio.gather(bot_task, return_exceptions=True)
-        # 🆕 SMS watcher cancel
+
+        # 🆕 SMS watcher cancel (fixed indentation)
         if sms_task and not sms_task.done():
             sms_task.cancel()
             await asyncio.gather(sms_task, return_exceptions=True)
+
         await runner.cleanup()
         db.close()
         logger.info("Combined service shut down cleanly.")
