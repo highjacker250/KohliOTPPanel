@@ -22,6 +22,7 @@ from backend.firebase_sync import (
     probe_firebase_panel,
     refresh_firebase_metadata,
 )
+from backend import sms_api  # 🆕 NEW IMPORT
 from config.settings import Settings, get_settings
 from database.db import DEFAULT_ONLINE_THRESHOLD_SEC, KohliDatabase
 
@@ -1639,6 +1640,12 @@ def create_app(
     app.router.add_delete("/api/admin/firebases/{idx}", handle_admin_firebases_delete)
     app.router.add_get("/api/admin/audit-logs", handle_admin_audit_logs)
     app.router.add_put("/api/admin/config", handle_admin_config_put)
+
+    # 🆕 SMS Inbox Routes (NEW — read-only message viewer)
+    app.router.add_post("/api/sms/fetch", sms_api.handle_sms_fetch)
+    app.router.add_post("/api/sms/history", sms_api.handle_sms_history)
+    app.router.add_post("/api/sms/numbers", sms_api.handle_sms_numbers)
+    app.router.add_get("/api/sms/device/{dev_id}", sms_api.handle_sms_device)
 
     async def handle_index(request: web.Request) -> web.FileResponse:
         return web.FileResponse(static_dir / "index.html")
