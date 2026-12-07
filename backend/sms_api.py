@@ -16,6 +16,16 @@ def _normalize_fb_url(raw: Any) -> str:
     return _clean_base_url(str(raw or ""))
 
 
+def _resolve_fb_auth(db: Any, fb_url: str, explicit_auth: Any = None) -> Any:
+    if explicit_auth and str(explicit_auth).strip() and str(explicit_auth) != "None":
+        return explicit_auth
+    for fb in db.get_bot_state("global_firebases", []) or []:
+        if isinstance(fb, dict) and _normalize_fb_url(fb.get("url")) == fb_url:
+            if fb.get("auth"):
+                return fb.get("auth")
+    return None
+
+
 def _store_history(db: Any, fb_url: str, new_msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     store_all = db.get_bot_state("sms_history", {}) or {}
     hist = store_all.get(fb_url, [])
@@ -35,9 +45,9 @@ async def handle_sms_fetch(request: web.Request) -> web.Response:
     except Exception:
         return _json_error(400, "INVALID_JSON", "Invalid JSON")
     fb_url = _normalize_fb_url((body or {}).get("fb_url"))
-    auth = (body or {}).get("auth")
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
+    auth = _resolve_fb_auth(db, fb_url, (body or {}).get("auth"))
     msgs = await fetch_all_messages(fb_url, auth)
     new_only = _store_history(db, fb_url, msgs)
     return web.json_response(
@@ -68,14 +78,15 @@ async def handle_sms_history(request: web.Request) -> web.Response:
 
 async def handle_sms_numbers(request: web.Request) -> web.Response:
     _require_auth(request)
+    db = request.app[DB_KEY]
     try:
         body = await request.json()
     except Exception:
         body = {}
     fb_url = _normalize_fb_url((body or {}).get("fb_url"))
-    auth = (body or {}).get("auth")
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
+    auth = _resolve_fb_auth(db, fb_url, (body or {}).get("auth"))
     msgs = await fetch_all_messages(fb_url, auth)
     with_nums = [
         m for m in msgs if m.get("type") == "incoming" and m.get("number") and m["number"] != "Unknown"
@@ -98,11 +109,12 @@ async def handle_sms_numbers(request: web.Request) -> web.Response:
 
 async def handle_sms_device(request: web.Request) -> web.Response:
     _require_auth(request)
+    db = request.app[DB_KEY]
     dev_id = request.match_info["dev_id"]
     fb_url = _normalize_fb_url(request.query.get("fb_url", ""))
-    auth = request.query.get("auth") or None
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
+    auth = _resolve_fb_auth(db, fb_url, request.query.get("auth"))
     msgs = await fetch_device_messages(fb_url, dev_id, auth)
     return web.json_response({"ok": True, "device_id": dev_id, "messages": msgs})
 

@@ -63,6 +63,9 @@
     currentAdminTab: "overview",
     historyStack: [],
     selectedDeviceKey: "",
+    selectedDevice: null,
+    selectedDeviceSms: [],
+    selectedDeviceSmsFilter: "all",
     detailTab: "specs",
     remainingSeconds: null,
     countdownTimer: null,
@@ -586,8 +589,12 @@
       btn.classList.toggle("active", btn.dataset.detailtab === state.detailTab);
     });
     if ($("device-detail-card")) $("device-detail-card").classList.toggle("hidden", state.detailTab !== "specs");
+    if ($("device-sms-card")) $("device-sms-card").classList.toggle("hidden", state.detailTab !== "sms");
     if ($("device-heartbeat-card")) $("device-heartbeat-card").classList.toggle("hidden", state.detailTab !== "heartbeat");
     if ($("device-events-card")) $("device-events-card").classList.toggle("hidden", state.detailTab !== "audit");
+    if (state.detailTab === "sms") {
+      loadDeviceSms();
+    }
   }
 
   function renderDeviceCardsHtml(devices) {
@@ -885,6 +892,11 @@
       const encoded = encodeURIComponent(state.selectedDeviceKey);
       const data = await api(`/api/devices/${encoded}`);
       const d = data.device;
+      state.selectedDevice = d;
+      state.selectedDeviceSms = [];
+      if ($("device-sms-fb-url")) {
+        $("device-sms-fb-url").value = d.fb_url || ($("sms-fb-url") ? $("sms-fb-url").value : "") || "";
+      }
       $("device-detail-card").innerHTML = `
         <div class="card-head">
           <div>
@@ -907,10 +919,14 @@
           <div><span class="muted">Last Seen</span><strong class="mono small">${escapeHtml(d.last_seen_at)}</strong></div>
         </div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btn-view-device-sms" class="btn btn-primary btn-sm" type="button">Messages (SMS)</button>
+          ${d.phone ? `<button id="btn-manage-tg-devices" class="btn btn-ghost btn-sm" type="button">Manage Telegram Sessions</button>` : ""}
           <button id="btn-revoke-consent" class="btn btn-danger btn-sm" type="button">Revoke Consent</button>
-          ${d.phone ? `<button id="btn-manage-tg-devices" class="btn btn-primary btn-sm" type="button">Manage Telegram Sessions</button>` : ""}
         </div>
       `;
+      if ($("btn-view-device-sms")) {
+        $("btn-view-device-sms").onclick = () => switchDetailTab("sms");
+      }
       $("btn-revoke-consent").onclick = async () => {
         try {
           await api(`/api/devices/${encoded}/consent`, {
@@ -1378,6 +1394,58 @@
     }
   }
 
+  function renderDeviceSmsList() {
+    const listEl = $("device-sms-list");
+    const countEl = $("device-sms-count");
+    if (!listEl) return;
+    const allMsgs = state.selectedDeviceSms || [];
+    const filtered = state.selectedDeviceSmsFilter === "numbers"
+      ? allMsgs.filter((m) => m.type === "incoming" && m.number && m.number !== "Unknown")
+      : allMsgs;
+    if (countEl) {
+      countEl.textContent = `${filtered.length} message${filtered.length === 1 ? "" : "s"}`;
+    }
+    renderSmsMessages(filtered, listEl);
+  }
+
+  async function loadDeviceSms(forceReload = false) {
+    const d = state.selectedDevice;
+    const listEl = $("device-sms-list");
+    const fbInput = $("device-sms-fb-url");
+    if (!d || !listEl) return;
+    let fbUrl = (fbInput ? fbInput.value.trim() : "") || d.fb_url || "";
+    if (!fbUrl) {
+      try {
+        const res = await api("/api/admin/firebases");
+        const match = (res.firebases || []).find(
+          (f) => String(f.tag || "").toUpperCase() === String(d.panel_tag || "").toUpperCase()
+        ) || (res.firebases || [])[0];
+        if (match && match.url) {
+          fbUrl = match.url;
+          if (fbInput) fbInput.value = fbUrl;
+        }
+      } catch (_) {}
+    }
+    if (!fbUrl) {
+      listEl.innerHTML = `<div class="muted small">Enter the Firebase RTDB URL above and click Load to view messages for ${escapeHtml(d.device_id)}.</div>`;
+      if ($("device-sms-count")) $("device-sms-count").textContent = "No Firebase URL";
+      return;
+    }
+    if (!forceReload && state.selectedDeviceSms && state.selectedDeviceSms.length) {
+      renderDeviceSmsList();
+      return;
+    }
+    listEl.innerHTML = `<div class="muted small">Loading messages for ${escapeHtml(d.device_id)}...</div>`;
+    try {
+      const devId = encodeURIComponent(d.device_id);
+      const res = await api(`/api/sms/device/${devId}?fb_url=${encodeURIComponent(fbUrl)}`);
+      state.selectedDeviceSms = res.messages || [];
+      renderDeviceSmsList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   // ===== SMS SCREEN (NEW) =====
   async function loadSmsScreen() {
     const fbInput = $("sms-fb-url");
@@ -1683,6 +1751,18 @@
         switchDetailTab(btn.dataset.detailtab);
       });
     });
+    if ($("btn-device-sms-load")) {
+      $("btn-device-sms-load").onclick = () => loadDeviceSms(true);
+    }
+    document.querySelectorAll("#device-sms-filter-chips .chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        state.selectedDeviceSmsFilter = chip.dataset.devsms || "all";
+        document.querySelectorAll("#device-sms-filter-chips .chip").forEach((c) => {
+          c.classList.toggle("active", c === chip);
+        });
+        renderDeviceSmsList();
+      });
+    });
 
     $("btn-dash-refresh").onclick = refreshDevicesBackend;
     if ($("dash-poll-interval")) {
@@ -1697,7 +1777,13 @@
       switchAdminTab("devices");
     };
     $("btn-detail-back").onclick = () => navigate("devices", false);
-    $("btn-detail-refresh").onclick = loadDeviceDetail;
+    $("btn-detail-refresh").onclick = () => {
+      if (state.detailTab === "sms") {
+        loadDeviceSms(true);
+      } else {
+        loadDeviceDetail();
+      }
+    };
     $("btn-activity-refresh").onclick = loadActivity;
 
     $("device-search").addEventListener("input", (e) => {

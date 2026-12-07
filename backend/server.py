@@ -761,8 +761,21 @@ async def handle_device_detail(request: web.Request) -> web.Response:
     if not device:
         return _json_error(404, "DEVICE_NOT_FOUND", "Consented device not found or access denied.")
 
+    device_out = dict(device)
+    fb_url = ""
+    cache_dev = ((db.get_bot_state("global_device_cache", {}) or {}).get("devices") or {}).get(device["device_key"])
+    if isinstance(cache_dev, dict) and cache_dev.get("fb_url"):
+        fb_url = str(cache_dev["fb_url"]).strip()
+    if not fb_url and device.get("panel_tag"):
+        tag = str(device["panel_tag"]).strip().upper()
+        for idx, fb in enumerate(db.get_bot_state("global_firebases", []) or [], start=1):
+            if isinstance(fb, dict) and str(fb.get("tag") or f"FB{idx}").strip().upper() == tag:
+                fb_url = str(fb.get("url") or "").strip()
+                break
+    device_out["fb_url"] = fb_url
+
     events = db.list_consent_records(device["device_uid"], limit=20)
-    return web.json_response({"ok": True, "device": device, "events": events})
+    return web.json_response({"ok": True, "device": device_out, "events": events})
 
 
 async def _perform_firebase_sync(db: KohliDatabase) -> Dict[str, Any]:

@@ -431,11 +431,30 @@
         </div>
         <div class="detail-tabs" id="detail-tab-btns">
           <button class="detail-tab-btn active" data-detailtab="specs" type="button">Specs</button>
+          <button class="detail-tab-btn" data-detailtab="sms" type="button">Messages</button>
           <button class="detail-tab-btn" data-detailtab="heartbeat" type="button">Heartbeat</button>
           <button class="detail-tab-btn" data-detailtab="audit" type="button">Audit Trail</button>
         </div>
 
         <div id="device-detail-card" class="surface card"></div>
+
+        <div id="device-sms-card" class="surface card hidden">
+          <div class="card-head">
+            <div>
+              <h3>Device SMS &amp; Messages</h3>
+              <span class="muted small mono" id="device-sms-count">0 messages</span>
+            </div>
+            <div class="chip-group" id="device-sms-filter-chips">
+              <button class="chip active" data-devsms="all" type="button">All</button>
+              <button class="chip" data-devsms="numbers" type="button">Numbers</button>
+            </div>
+          </div>
+          <div class="copy-row" style="margin-bottom:10px">
+            <input id="device-sms-fb-url" class="input mono" placeholder="https://xxx-default-rtdb.firebaseio.com" />
+            <button id="btn-device-sms-load" class="btn btn-primary btn-sm" type="button">Load</button>
+          </div>
+          <div id="device-sms-list" class="sms-list list-stack"></div>
+        </div>
 
         <div id="device-heartbeat-card" class="surface card hidden">
           <div class="card-head">
