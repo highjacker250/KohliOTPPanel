@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from aiohttp import web
 
 from backend.server import RUNTIME_STATUS_KEY, create_app
+from backend.sms_watcher import sms_watcher_loop  # 🆕 NEW IMPORT
 from config.settings import PROJECT_ROOT, Settings, get_settings
 
 logger = logging.getLogger("KohliUnifiedRunner")
@@ -89,7 +90,6 @@ async def _supervise_bot(
 
             def _on_polling_error(exc: Exception) -> None:
                 logger.error("Telegram polling error: %s", exc, exc_info=exc)
-                # Trigger clean restart if another getUpdates instance caused a Conflict
                 if "conflict" in str(exc).lower() or type(exc).__name__ == "Conflict":
                     runtime_status["bot_status"] = "conflict_restarting"
                     restart_requested.set()
@@ -196,6 +196,9 @@ async def run_combined_service(
         )
     )
 
+    # 🆕 SMS watcher task (har 2 min mein fresh messages pull karega)
+    sms_task = asyncio.create_task(sms_watcher_loop(db, cfg, stop_event))
+
     try:
         await stop_event.wait()
     finally:
@@ -207,6 +210,10 @@ async def run_combined_service(
             except asyncio.TimeoutError:
                 bot_task.cancel()
                 await asyncio.gather(bot_task, return_exceptions=True)
+        # 🆕 SMS watcher cancel
+        if sms_task and not sms_task.done():
+            sms_task.cancel()
+            await asyncio.gather(sms_task, return_exceptions=True)
         await runner.cleanup()
         db.close()
         logger.info("Combined service shut down cleanly.")
