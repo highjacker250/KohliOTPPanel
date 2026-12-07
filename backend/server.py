@@ -22,7 +22,6 @@ from backend.firebase_sync import (
     probe_firebase_panel,
     refresh_firebase_metadata,
 )
-from backend import sms_api
 from config.settings import Settings, get_settings
 from database.db import DEFAULT_ONLINE_THRESHOLD_SEC, KohliDatabase
 
@@ -1565,6 +1564,9 @@ async def handle_admin_broadcast(request: web.Request) -> web.Response:
         source="miniapp",
     )
     return web.json_response({"ok": True, "notification": notif}, status=201)
+
+
+from backend import sms_api
 
 
 def create_app(

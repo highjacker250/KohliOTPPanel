@@ -1864,4 +1864,4 @@ class KohliDatabase:
             self._exec(
                 "DELETE FROM polling_locks WHERE lock_name = ? AND owner_id = ?",
                 (lock_name, owner_id),
-        )
+            )

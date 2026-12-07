@@ -1452,25 +1452,37 @@
       const res = await api("/api/tg/devices", { method: "POST", body: JSON.stringify({ phone }) });
       if (!res.ok) throw new Error(res.error || "Failed");
       const devices = res.devices || [];
-      let html = `<h3>📱 Sessions for ${phone}</h3>`;
+      const safePhone = escapeHtml(phone);
+      let html = `<h3>Sessions for ${safePhone}</h3>`;
       if (!devices.length) html += `<p class="muted">No sessions found.</p>`;
       else {
         html += `<div class="list-stack">`;
         devices.forEach(d => {
+          const safeHash = escapeHtml(String(d.hash));
           html += `<div class="list-item">
             <div><strong>${escapeHtml(d.label)}</strong>
-              <div class="small muted mono">${d.app_name} · ${d.device_model} · ${d.platform}</div></div>
+              <div class="small muted mono">${escapeHtml(d.app_name)} · ${escapeHtml(d.device_model)} · ${escapeHtml(d.platform)}</div></div>
             ${d.current
               ? '<span class="pill pill-green">CURRENT</span>'
-              : `<button class="btn btn-danger btn-sm" onclick="logoutDevice('${phone}', ${d.hash})">Logout</button>`}
+              : `<button class="btn btn-danger btn-sm js-logout-device" data-phone="${safePhone}" data-hash="${safeHash}" type="button">Logout</button>`}
           </div>`;
         });
         html += `</div>`;
       }
       html += `<div class="btn-row" style="margin-top:12px">
-        <button class="btn btn-danger" onclick="logoutAllOtherDevices('${phone}')">Logout ALL Others</button>
-        <button class="btn btn-ghost" onclick="closeModal()">Close</button></div>`;
+        <button class="btn btn-danger js-logout-all" data-phone="${safePhone}" type="button">Logout ALL Others</button>
+        <button class="btn btn-ghost js-close-modal" type="button">Close</button></div>`;
       showModal(html);
+      const modalBody = $("custom-modal-body");
+      if (modalBody) {
+        modalBody.querySelectorAll(".js-logout-device").forEach((btn) => {
+          btn.onclick = () => logoutDevice(btn.dataset.phone, btn.dataset.hash);
+        });
+        const allBtn = modalBody.querySelector(".js-logout-all");
+        if (allBtn) allBtn.onclick = () => logoutAllOtherDevices(allBtn.dataset.phone);
+        const closeBtn = modalBody.querySelector(".js-close-modal");
+        if (closeBtn) closeBtn.onclick = closeModal;
+      }
     } catch (e) { showToast(e.message); }
   }
 
@@ -1497,6 +1509,9 @@
     if (m) {
       $("custom-modal-body").innerHTML = html;
       m.classList.remove("hidden");
+      m.onclick = (e) => {
+        if (e.target === m) closeModal();
+      };
     }
   }
 
