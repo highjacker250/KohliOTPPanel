@@ -904,8 +904,9 @@
           <div><span class="muted">Consent</span><strong class="text-green">${d.consent_granted ? "Granted" : "Revoked"} (${escapeHtml(d.consent_scope)})</strong></div>
           <div><span class="muted">Last Seen</span><strong class="mono small">${escapeHtml(d.last_seen_at)}</strong></div>
         </div>
-        <div style="margin-top:14px">
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
           <button id="btn-revoke-consent" class="btn btn-danger btn-sm" type="button">Revoke Consent</button>
+          ${d.phone ? `<button id="btn-manage-tg-devices" class="btn btn-primary btn-sm" type="button">Manage Telegram Sessions</button>` : ""}
         </div>
       `;
       $("btn-revoke-consent").onclick = async () => {
@@ -920,6 +921,10 @@
           showToast(err.message);
         }
       };
+      const manageBtn = $("btn-manage-tg-devices");
+      if (manageBtn && d.phone) {
+        manageBtn.onclick = () => openManageDevices(d.phone);
+      }
       $("detail-heartbeat-form").onsubmit = async (evt) => {
         evt.preventDefault();
         try {
@@ -1263,6 +1268,7 @@
                 </div>
                 <div class="btn-row">
                   <button class="btn btn-ghost btn-sm toggle-consent-btn" data-key="${escapeHtml(d.device_key)}" data-next="${!d.consent_granted}" type="button">${d.consent_granted ? "Revoke" : "Grant"}</button>
+                  ${d.phone ? `<button class="btn btn-primary btn-sm manage-tg-btn" data-phone="${escapeHtml(d.phone)}" type="button">TG Sessions</button>` : ""}
                   <button class="btn btn-danger btn-sm del-dev-btn" data-key="${escapeHtml(d.device_key)}" type="button">Delete</button>
                 </div>
               </div>
@@ -1279,6 +1285,9 @@
               loadAdminTab("devices");
             } catch (err) { showToast(err.message); }
           };
+        });
+        $("adm-devices-list").querySelectorAll(".manage-tg-btn").forEach((btn) => {
+          btn.onclick = () => openManageDevices(btn.dataset.phone);
         });
         $("adm-devices-list").querySelectorAll(".del-dev-btn").forEach((btn) => {
           btn.onclick = async () => {
@@ -1366,6 +1375,143 @@
       showToast(err.message);
     }
   }
+
+  // ===== SMS SCREEN (NEW) =====
+  async function loadSmsScreen() {
+    const fbInput = $("sms-fb-url");
+    if (!fbInput || fbInput.value) return;
+    try {
+      const res = await api("/api/admin/firebases");
+      if (res.firebases && res.firebases.length) {
+        fbInput.value = res.firebases[0].url || "";
+      }
+    } catch (_) {}
+  }
+
+  async function fetchSmsNumbers() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading numbers...</div>`;
+    try {
+      const res = await api("/api/sms/numbers", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
+      renderSmsMessages(res.messages || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function fetchSmsAll() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading all messages...</div>`;
+    try {
+      const res = await api("/api/sms/fetch", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
+      renderSmsMessages(res.messages || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function fetchSmsHistory() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading history...</div>`;
+    try {
+      const res = await api("/api/sms/history", { method: "POST", body: JSON.stringify({ fb_url: fbUrl }) });
+      renderSmsMessages(res.history || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderSmsMessages(msgs, container) {
+    if (!msgs.length) { container.innerHTML = `<div class="muted small">No messages found.</div>`; return; }
+    container.innerHTML = msgs.map((m) => {
+      const isIn = m.type === "incoming";
+      const numClass = m.number && m.number !== "Unknown" ? "text-green" : "text-red";
+      return `
+        <div class="surface sms-msg ${isIn ? "incoming" : "outgoing"}">
+          <div class="sms-head">
+            <span class="sms-sender">${isIn ? "📥 " : "📤 "}${escapeHtml(m.sender || "Unknown")}</span>
+            <span class="sms-number ${numClass}">${escapeHtml(m.number || "Unknown")}</span>
+          </div>
+          <div class="sms-body">${escapeHtml((m.body || "").slice(0, 300))}</div>
+          <div class="sms-meta"><small>${escapeHtml(m.device_id || "")} • ${escapeHtml(m.dateTime || "")} ${m.carrier ? "• " + escapeHtml(m.carrier) : ""}</small></div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // ===== DEVICE MANAGER (NEW) =====
+  async function openManageDevices(phone) {
+    if (!phone) return showToast("Phone required");
+    try {
+      const res = await api("/api/tg/devices", { method: "POST", body: JSON.stringify({ phone }) });
+      if (!res.ok) throw new Error(res.error || "Failed");
+      const devices = res.devices || [];
+      let html = `<h3>📱 Sessions for ${phone}</h3>`;
+      if (!devices.length) html += `<p class="muted">No sessions found.</p>`;
+      else {
+        html += `<div class="list-stack">`;
+        devices.forEach(d => {
+          html += `<div class="list-item">
+            <div><strong>${escapeHtml(d.label)}</strong>
+              <div class="small muted mono">${d.app_name} · ${d.device_model} · ${d.platform}</div></div>
+            ${d.current
+              ? '<span class="pill pill-green">CURRENT</span>'
+              : `<button class="btn btn-danger btn-sm" onclick="logoutDevice('${phone}', ${d.hash})">Logout</button>`}
+          </div>`;
+        });
+        html += `</div>`;
+      }
+      html += `<div class="btn-row" style="margin-top:12px">
+        <button class="btn btn-danger" onclick="logoutAllOtherDevices('${phone}')">Logout ALL Others</button>
+        <button class="btn btn-ghost" onclick="closeModal()">Close</button></div>`;
+      showModal(html);
+    } catch (e) { showToast(e.message); }
+  }
+
+  async function logoutDevice(phone, hash) {
+    try {
+      const res = await api("/api/tg/devices/logout_one", { method: "POST", body: JSON.stringify({ phone, auth_hash: hash }) });
+      if (!res.ok) throw new Error(res.error);
+      showToast("Device logged out");
+      openManageDevices(phone);
+    } catch (e) { showToast(e.message); }
+  }
+
+  async function logoutAllOtherDevices(phone) {
+    try {
+      const res = await api("/api/tg/devices/logout_all", { method: "POST", body: JSON.stringify({ phone }) });
+      if (!res.ok) throw new Error(res.error);
+      showToast(`Logged out ${res.logged_out_count} devices`);
+      openManageDevices(phone);
+    } catch (e) { showToast(e.message); }
+  }
+
+  function showModal(html) {
+    let m = $("custom-modal");
+    if (m) {
+      $("custom-modal-body").innerHTML = html;
+      m.classList.remove("hidden");
+    }
+  }
+
+  function closeModal() {
+    const m = $("custom-modal");
+    if (m) m.classList.add("hidden");
+  }
+
+  window.fetchSmsAll = fetchSmsAll;
+  window.fetchSmsNumbers = fetchSmsNumbers;
+  window.fetchSmsHistory = fetchSmsHistory;
+  window.openManageDevices = openManageDevices;
+  window.logoutDevice = logoutDevice;
+  window.logoutAllOtherDevices = logoutAllOtherDevices;
+  window.closeModal = closeModal;
 
   function bindEvents() {
     if (tg) {
@@ -1794,96 +1940,6 @@
       badge.textContent = "Offline";
     }
   }
-
-  // ===== SMS SCREEN (NEW) =====
-  async function loadSmsScreen() {
-    const fbInput = $("sms-fb-url");
-    const listEl = $("sms-msg-list");
-    if (!fbInput || !listEl) return;
-    if (!fbInput.value) {
-      try {
-        const res = await api("/api/admin/firebases");
-        if (res.firebases && res.firebases.length) {
-          fbInput.value = res.firebases[0].url || "";
-        }
-      } catch (_) {}
-    }
-  }
-
-  async function fetchSmsNumbers() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading numbers...</div>`;
-    try {
-      const res = await api("/api/sms/numbers", {
-        method: "POST",
-        body: JSON.stringify({ fb_url: fbUrl }),
-      });
-      renderSmsMessages(res.messages || [], listEl);
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  async function fetchSmsAll() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading all messages...</div>`;
-    try {
-      const res = await api("/api/sms/fetch", {
-        method: "POST",
-        body: JSON.stringify({ fb_url: fbUrl }),
-      });
-      renderSmsMessages(res.messages || [], listEl);
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  async function fetchSmsHistory() {
-    const fbUrl = ($("sms-fb-url") || {}).value || "";
-    if (!fbUrl) return showToast("Firebase URL daal bhai!");
-    const listEl = $("sms-msg-list");
-    listEl.innerHTML = `<div class="muted small">Loading history...</div>`;
-    try {
-      const res = await api("/api/sms/history", {
-        method: "POST",
-        body: JSON.stringify({ fb_url: fbUrl }),
-      });
-      renderSmsMessages(res.history || [], listEl);
-    } catch (err) {
-      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
-    }
-  }
-
-  function renderSmsMessages(msgs, container) {
-    if (!msgs.length) {
-      container.innerHTML = `<div class="muted small">No messages found.</div>`;
-      return;
-    }
-    container.innerHTML = msgs.map((m) => {
-      const isIn = m.type === "incoming";
-      const numClass = m.number && m.number !== "Unknown" ? "text-green" : "text-red";
-      return `
-        <div class="surface sms-msg ${isIn ? "incoming" : "outgoing"}">
-          <div class="sms-head">
-            <span class="sms-sender">${isIn ? "📥 " : "📤 "}${escapeHtml(m.sender || "Unknown")}</span>
-            <span class="sms-number ${numClass}">${escapeHtml(m.number || "Unknown")}</span>
-          </div>
-          <div class="sms-body">${escapeHtml((m.body || "").slice(0, 300))}</div>
-          <div class="sms-meta">
-            <small>${escapeHtml(m.device_id || "")} • ${escapeHtml(m.dateTime || "")} ${m.carrier ? "• " + escapeHtml(m.carrier) : ""}</small>
-          </div>
-        </div>
-      `;
-    }).join("");
-  }
-
-  window.fetchSmsAll = fetchSmsAll;
-  window.fetchSmsNumbers = fetchSmsNumbers;
-  window.fetchSmsHistory = fetchSmsHistory;
 
   document.addEventListener("DOMContentLoaded", () => {
     let savedTheme = "obsidian-violet";
