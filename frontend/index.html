@@ -61,6 +61,7 @@
         <button class="nav-item" data-screen="dashboard" data-icon="home" type="button">Home</button>
         <button class="nav-item" data-screen="stats" data-icon="barChart" type="button">Statistics</button>
         <button class="nav-item" data-screen="devices" data-icon="smartphone" type="button">Devices</button>
+        <button class="nav-item" data-screen="sms" data-icon="activity" type="button">SMS Inbox</button>
         <button class="nav-item hidden" id="drawer-admin-btn" data-screen="admin" data-icon="shield" type="button">Admin Panel</button>
         <button class="nav-item" data-screen="notifications" data-icon="bell" type="button">Notifications</button>
         <button class="nav-item" data-screen="activity" data-icon="activity" type="button">Activity History</button>
@@ -335,6 +336,30 @@
         <div id="device-list" class="device-grid"></div>
       </section>
 
+      <!-- 5. SMS INBOX (NEW) -->
+      <section id="screen-sms" class="screen hidden">
+        <div class="section-bar surface bracket-frame">
+          <div>
+            <h2>SMS Inbox &amp; Numbers</h2>
+            <p class="muted small">Purane + naye messages — Airtel/Jio/BSNL/Vi numbers auto-extracted</p>
+          </div>
+        </div>
+
+        <div class="surface card filter-card">
+          <label class="label" for="sms-fb-url">Firebase URL</label>
+          <div class="copy-row">
+            <input id="sms-fb-url" class="input" placeholder="https://xxx.firebaseio.com" />
+          </div>
+          <div class="btn-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+            <button class="btn btn-primary btn-sm" type="button" onclick="fetchSmsAll()">Load All Messages</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="fetchSmsNumbers()">Only Numbers</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="fetchSmsHistory()">Stored History</button>
+          </div>
+        </div>
+
+        <div id="sms-msg-list" class="sms-list list-stack"></div>
+      </section>
+
       <!-- Enroll Consent Modal -->
       <div id="enroll-modal" class="modal hidden" role="dialog" aria-modal="true">
         <div class="modal-card surface">
@@ -397,7 +422,7 @@
         </div>
       </div>
 
-      <!-- 5. DEVICE DETAILS -->
+      <!-- 6. DEVICE DETAILS -->
       <section id="screen-device-detail" class="screen hidden">
         <div class="card-head section-head">
           <button id="btn-detail-back" class="btn btn-ghost btn-sm" type="button">Back to Devices</button>
@@ -432,7 +457,7 @@
         </div>
       </section>
 
-      <!-- 6. USER PROFILE -->
+      <!-- 7. USER PROFILE -->
       <section id="screen-profile" class="screen hidden">
         <div class="surface card profile-hero profile-cover bracket-frame">
           <div class="profile-hero-inner">
@@ -474,7 +499,7 @@
         </div>
       </section>
 
-      <!-- 7. NOTIFICATIONS -->
+      <!-- 8. NOTIFICATIONS -->
       <section id="screen-notifications" class="screen hidden">
         <div class="card-head section-head">
           <h2>Notifications</h2>
@@ -483,7 +508,7 @@
         <div id="notifications-list" class="list-stack"></div>
       </section>
 
-      <!-- 8. ACTIVITY HISTORY -->
+      <!-- 9. ACTIVITY HISTORY -->
       <section id="screen-activity" class="screen hidden">
         <div class="card-head section-head">
           <h2>Activity History</h2>
@@ -505,7 +530,7 @@
         <div id="activity-list" class="list-stack"></div>
       </section>
 
-      <!-- 9. SETTINGS -->
+      <!-- 10. SETTINGS -->
       <section id="screen-settings" class="screen hidden">
         <div class="card-head section-head">
           <h2>Settings &amp; Theme Studio</h2>
@@ -582,7 +607,7 @@
         </form>
       </section>
 
-      <!-- 10. ADMIN PANEL -->
+      <!-- 11. ADMIN PANEL -->
       <section id="screen-admin" class="screen hidden">
         <div class="section-bar surface bracket-frame">
           <div>
@@ -600,7 +625,6 @@
           <button class="chip" data-admintab="audit" type="button">Audit Logs</button>
         </div>
 
-        <!-- Admin Tab: Overview & Config -->
         <div id="admintab-overview" class="admin-tab-pane form-stack">
           <div class="stats-grid">
             <div class="surface stat-card"><span class="stat-label">Users</span><span class="stat-val" id="adm-users-total">0</span></div>
@@ -656,7 +680,6 @@
           </form>
         </div>
 
-        <!-- Admin Tab: Users & Roles -->
         <div id="admintab-users" class="admin-tab-pane form-stack hidden">
           <div class="two-col-wide">
             <form id="gift-form" class="surface card form-stack">
@@ -697,7 +720,6 @@
           </div>
         </div>
 
-        <!-- Admin Tab: Devices & Firebase -->
         <div id="admintab-devices" class="admin-tab-pane form-stack hidden">
           <form id="adm-firebase-form" class="surface card form-stack">
             <h3>Add Firebase Database URL</h3>
@@ -727,7 +749,6 @@
           </div>
         </div>
 
-        <!-- Admin Tab: Channels -->
         <div id="admintab-channels" class="admin-tab-pane form-stack hidden">
           <form id="adm-channel-form" class="surface card form-stack">
             <h3>Add Force-Subscription Channel</h3>
@@ -749,7 +770,6 @@
           </div>
         </div>
 
-        <!-- Admin Tab: Audit Logs -->
         <div id="admintab-audit" class="admin-tab-pane form-stack hidden">
           <div class="surface card">
             <h3>Security & Admin Audit Logs</h3>
@@ -758,7 +778,7 @@
         </div>
       </section>
 
-      <!-- 11. LOGOUT -->
+      <!-- 12. LOGOUT -->
       <section id="screen-logout" class="screen hidden">
         <div class="login-wrap">
           <div class="surface card login-card">
@@ -779,6 +799,7 @@
       <button class="bnav-item active" data-screen="dashboard" data-icon="home" type="button"><span class="bnav-icon"></span><small>Home</small></button>
       <button class="bnav-item" data-screen="stats" data-icon="barChart" type="button"><span class="bnav-icon"></span><small>Stats</small></button>
       <button class="bnav-item" data-screen="devices" data-icon="smartphone" type="button"><span class="bnav-icon"></span><small>Devices</small></button>
+      <button class="bnav-item" data-screen="sms" data-icon="activity" type="button"><span class="bnav-icon"></span><small>SMS</small></button>
       <button class="bnav-item hidden" id="bnav-admin-btn" data-screen="admin" data-icon="shield" type="button"><span class="bnav-icon"></span><small>Admin</small></button>
       <button class="bnav-item" data-screen="profile" data-icon="user" type="button"><span class="bnav-icon"></span><small>Profile</small></button>
     </nav>
@@ -787,4 +808,4 @@
   <div id="toast" class="toast hidden" role="status"></div>
   <script src="/app.js"></script>
 </body>
-</html>
+            </html>
