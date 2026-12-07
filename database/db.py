@@ -493,6 +493,9 @@ class KohliDatabase:
                     self.data_dir / "global_devices_cache.json",
                     {"devices": {}, "online_count": 0, "offline_count": 0, "per_fb": {}, "updated_at": ""},
                 ),
+                # 🆕 SMS history / last-seen (mirror files only — stored in bot_state)
+                "sms_history": (self.data_dir / "sms_history.json", {}),
+                "sms_last_seen": (self.data_dir / "sms_last_seen.json", {}),
             }
             for key, (fpath, default_val) in state_files.items():
                 if fpath.is_file():
@@ -1861,4 +1864,4 @@ class KohliDatabase:
             self._exec(
                 "DELETE FROM polling_locks WHERE lock_name = ? AND owner_id = ?",
                 (lock_name, owner_id),
-            )
+        )
