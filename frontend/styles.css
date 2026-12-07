@@ -1239,7 +1239,6 @@ h1, h2, h3, .brand-title, .stat-val {
   background: var(--accent);
 }
 
-/* Example-inspired semantic cards, live telemetry pills, 2x2 micro-boxes, PASTE input & detail tabs */
 .telemetry-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1422,9 +1421,8 @@ h1, h2, h3, .brand-title, .stat-val {
 }
 
 /* =========================================================
-   SMS INBOX SCREEN (NEW)
+   SMS INBOX SCREEN
    ========================================================= */
-
 #screen-sms .section-bar {
   margin-bottom: 12px;
 }
@@ -1560,7 +1558,6 @@ h1, h2, h3, .brand-title, .stat-val {
   gap: 4px;
 }
 
-/* Empty / loading states inside list */
 .sms-list > .muted.small {
   padding: 24px 12px;
   text-align: center;
@@ -1570,7 +1567,6 @@ h1, h2, h3, .brand-title, .stat-val {
   font-size: 13px;
 }
 
-/* Mobile tweaks */
 @media (max-width: 480px) {
   .sms-msg {
     padding: 10px 12px;
@@ -1595,37 +1591,10 @@ h1, h2, h3, .brand-title, .stat-val {
   }
 }
 
-/* =========================================================
-   SMS BOTTOM NAV ICON SPACING FIX (optional)
-   ========================================================= */
 #bottom-nav[class*="bottom-nav"] {
   overflow-x: auto;
   scrollbar-width: none;
 }
 #bottom-nav::-webkit-scrollbar {
   display: none;
-}
-
-/* ===== SMS INBOX (NEW) ===== */
-#screen-sms .filter-card { padding: 14px; }
-#screen-sms .filter-card .label {
-  display: block; font-size: 11px; letter-spacing: 0.08em;
-  text-transform: uppercase; color: var(--text-muted);
-  margin-bottom: 6px; font-weight: 600;
-}
-#screen-sms .sms-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-.sms-msg {
-  padding: 12px 14px; border-radius: var(--radius);
-  background: var(--bg-surface); border: 1px solid var(--border-hairline);
-  border-left: 3px solid var(--accent);
-  box-shadow: var(--shadow-surface); word-break: break-word;
-}
-.sms-msg.incoming { border-left-color: var(--green); }
-.sms-msg.outgoing { border-left-color: var(--amber); }
-.sms-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
-.sms-sender { font-size: 12px; font-weight: 600; color: var(--text-main); max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sms-number { font-family: var(--font-mono); font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: var(--radius-sm); background: var(--bg-muted); border: 1px solid var(--border-hairline); }
-.sms-number.text-green { color: var(--green-text); border-color: var(--green-border); background: var(--green-soft); }
-.sms-number.text-red { color: var(--red-text); border-color: var(--red-border); background: var(--red-soft); }
-.sms-body { font-size: 13px; line-height: 1.5; color: var(--text-main); margin-bottom: 8px; white-space: pre-wrap; }
-.sms-meta { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); border-top: 1px dashed var(--border-hairline); padding-top: 6px; }
+  }
