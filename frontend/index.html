@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261207c" />
+  <link rel="stylesheet" href="/styles.css?v=20261207d" />
 </head>
 <body>
   <canvas id="fx-stage" class="fx-stage" aria-hidden="true"></canvas>
@@ -299,6 +299,7 @@
             <p class="muted small"><span id="devices-online-pill">0 online</span> &middot; Consent-verified hardware telemetry</p>
           </div>
           <div class="btn-row">
+            <button id="btn-devices-scan-fb" class="btn btn-ghost btn-sm admin-only-block hidden" type="button">Scan Firebase</button>
             <button id="btn-open-enroll" class="btn btn-primary btn-sm" type="button">Enroll Device</button>
             <button id="btn-export-devices" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
             <button id="btn-devices-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
@@ -742,12 +743,26 @@
 
         <div id="admintab-devices" class="admin-tab-pane form-stack hidden">
           <form id="adm-firebase-form" class="surface card form-stack">
-            <h3>Add Firebase Database URL</h3>
-            <div class="copy-row">
-              <input id="adm-fb-url" class="input" placeholder="https://xxx-default-rtdb.firebaseio.com" required />
-              <button class="btn btn-primary btn-sm" type="submit">Add</button>
-            </div>
+            <h3>Add Firebase URL &amp; Scan Devices</h3>
+            <p class="muted small">Paste root URL or full URL with <code>?auth=...</code> to scan all devices automatically.</p>
+            <input id="adm-fb-url" class="input mono" placeholder="https://xxx-default-rtdb.firebaseio.com" required />
+            <input id="adm-fb-auth" class="input mono" placeholder="Database Auth / Secret (optional if included in URL)" />
+            <label class="check-row">
+              <input id="adm-fb-auto-approve" type="checkbox" checked />
+              <span>Auto-approve &amp; enroll all scanned devices into Devices list</span>
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">Add &amp; Scan All Devices</button>
           </form>
+          <div id="adm-fb-scan-result" class="surface card hidden">
+            <div class="card-head">
+              <div>
+                <h3 id="adm-fb-scan-title">Scanned Firebase Devices</h3>
+                <span class="muted small mono" id="adm-fb-scan-summary"></span>
+              </div>
+              <button id="btn-adm-open-devices" class="btn btn-ghost btn-sm" type="button">Open Devices</button>
+            </div>
+            <div id="adm-fb-scan-list" class="list-stack"></div>
+          </div>
           <div class="surface card">
             <div class="card-head">
               <h3>Connected Firebase Panels</h3>
@@ -831,6 +846,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script src="/app.js?v=20261207c"></script>
+  <script src="/app.js?v=20261207d"></script>
 </body>
 </html>

@@ -21,6 +21,7 @@ from backend.firebase_sync import (
     normalize_firebase_url,
     probe_firebase_panel,
     refresh_firebase_metadata,
+    split_firebase_url_and_auth,
 )
 from config.settings import Settings, get_settings
 from database.db import DEFAULT_ONLINE_THRESHOLD_SEC, KohliDatabase
@@ -762,17 +763,18 @@ async def handle_device_detail(request: web.Request) -> web.Response:
         return _json_error(404, "DEVICE_NOT_FOUND", "Consented device not found or access denied.")
 
     device_out = dict(device)
-    fb_url = ""
-    cache_dev = ((db.get_bot_state("global_device_cache", {}) or {}).get("devices") or {}).get(device["device_key"])
-    if isinstance(cache_dev, dict) and cache_dev.get("fb_url"):
-        fb_url = str(cache_dev["fb_url"]).strip()
-    if not fb_url and device.get("panel_tag"):
-        tag = str(device["panel_tag"]).strip().upper()
-        for idx, fb in enumerate(db.get_bot_state("global_firebases", []) or [], start=1):
-            if isinstance(fb, dict) and str(fb.get("tag") or f"FB{idx}").strip().upper() == tag:
-                fb_url = str(fb.get("url") or "").strip()
-                break
-    device_out["fb_url"] = fb_url
+    if user["is_admin"]:
+        fb_url = ""
+        cache_dev = ((db.get_bot_state("global_device_cache", {}) or {}).get("devices") or {}).get(device["device_key"])
+        if isinstance(cache_dev, dict) and cache_dev.get("fb_url"):
+            fb_url = str(cache_dev["fb_url"]).strip()
+        if not fb_url and device.get("panel_tag"):
+            tag = str(device["panel_tag"]).strip().upper()
+            for idx, fb in enumerate(db.get_bot_state("global_firebases", []) or [], start=1):
+                if isinstance(fb, dict) and str(fb.get("tag") or f"FB{idx}").strip().upper() == tag:
+                    fb_url = str(fb.get("url") or "").strip()
+                    break
+        device_out["fb_url"] = fb_url
 
     events = db.list_consent_records(device["device_uid"], limit=20)
     return web.json_response({"ok": True, "device": device_out, "events": events})
@@ -1070,6 +1072,64 @@ async def handle_admin_devices(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "devices": devices, "candidates": candidates})
 
 
+def _enroll_cached_firebase_devices(
+    db: KohliDatabase,
+    *,
+    actor_user_id: int,
+    selected_keys: Optional[List[str]] = None,
+    scope: str = "shared_pool",
+    note: str = "Admin verified owner consent for Firebase panel",
+) -> List[Dict[str, Any]]:
+    cache = db.get_bot_state("global_device_cache", {}) or {}
+    raw_devices = cache.get("devices") or {}
+    keys_to_enroll = list(raw_devices.keys()) if not selected_keys else [str(k) for k in selected_keys]
+    enrolled: List[Dict[str, Any]] = []
+    for key in keys_to_enroll[:250]:
+        info = raw_devices.get(key)
+        if not isinstance(info, dict):
+            continue
+        raw = info.get("raw") or {}
+        battery = raw.get("battery") or raw.get("batteryLevel") or "—"
+        if isinstance(battery, (int, float)):
+            battery = f"{int(battery)}%"
+        network = (
+            raw.get("network")
+            or raw.get("operator")
+            or raw.get("operatorName")
+            or raw.get("simOperator")
+            or raw.get("networkName")
+            or "—"
+        )
+        android_ver = (
+            raw.get("android")
+            or raw.get("androidVersion")
+            or raw.get("androidRelease")
+            or raw.get("os")
+            or raw.get("osVersion")
+            or "—"
+        )
+        dev = db.enroll_device(
+            device_key=key,
+            panel_tag=str(info.get("fb_tag") or "FB"),
+            device_id=str(info.get("real_cid") or key),
+            name=str(info.get("name") or info.get("real_cid") or key),
+            phone=str(info.get("phone") or ""),
+            network=str(network),
+            android_version=str(android_ver),
+            battery=str(battery),
+            online=bool(info.get("online")),
+            owner_user_id=actor_user_id,
+            consent_granted=True,
+            consent_scope=scope,
+            consent_note=note,
+            enrolled_by=actor_user_id,
+            status_source="firebase",
+            issue_heartbeat_token=True,
+        )
+        enrolled.append(dev)
+    return enrolled
+
+
 async def handle_admin_approve_firebase_devices(request: web.Request) -> web.Response:
     """Admin explicitly records owner consent for Firebase-discovered devices."""
     ctx = _require_admin(request)
@@ -1088,37 +1148,13 @@ async def handle_admin_approve_firebase_devices(request: web.Request) -> web.Res
         scope = "shared_pool"
     note = str((body or {}).get("consent_note") or "Admin verified owner consent for Firebase panel").strip()[:240]
 
-    cache = db.get_bot_state("global_device_cache", {}) or {}
-    raw_devices = cache.get("devices") or {}
-    selected_keys = list(raw_devices.keys()) if not keys else [str(k) for k in keys]
-    enrolled = []
-    for key in selected_keys[:250]:
-        info = raw_devices.get(key)
-        if not isinstance(info, dict):
-            continue
-        raw = info.get("raw") or {}
-        battery = raw.get("battery") or raw.get("batteryLevel") or "—"
-        if isinstance(battery, (int, float)):
-            battery = f"{int(battery)}%"
-        dev = db.enroll_device(
-            device_key=key,
-            panel_tag=str(info.get("fb_tag") or "FB"),
-            device_id=str(info.get("real_cid") or key),
-            name=str(info.get("name") or info.get("real_cid") or key),
-            phone=str(info.get("phone") or ""),
-            network=str(raw.get("network") or raw.get("operator") or "—"),
-            android_version=str(raw.get("android") or raw.get("androidVersion") or raw.get("os") or "—"),
-            battery=str(battery),
-            online=bool(info.get("online")),
-            owner_user_id=ctx["user"]["user_id"],
-            consent_granted=True,
-            consent_scope=scope,
-            consent_note=note,
-            enrolled_by=ctx["user"]["user_id"],
-            status_source="firebase",
-            issue_heartbeat_token=True,
-        )
-        enrolled.append(dev)
+    enrolled = _enroll_cached_firebase_devices(
+        db,
+        actor_user_id=ctx["user"]["user_id"],
+        selected_keys=[str(k) for k in keys] if keys else None,
+        scope=scope,
+        note=note,
+    )
 
     db.log_audit(
         actor_user_id=ctx["user"]["user_id"],
@@ -1284,13 +1320,25 @@ async def handle_admin_channel_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "deleted": True})
 
 
+def _public_firebases(firebases: List[dict]) -> List[Dict[str, Any]]:
+    return [
+        {
+            "url": f.get("url", ""),
+            "tag": f.get("tag", ""),
+            "has_auth": bool(f.get("auth")),
+        }
+        for f in firebases
+        if isinstance(f, dict) and f.get("url")
+    ]
+
+
 async def handle_admin_firebases_list(request: web.Request) -> web.Response:
     _require_admin(request)
     db: KohliDatabase = request.app[DB_KEY]
     firebases = db.get_bot_state("global_firebases", []) or []
     cache = db.get_bot_state("global_device_cache", {}) or {}
     return web.json_response(
-        {"ok": True, "firebases": firebases, "per_fb": cache.get("per_fb") or {}}
+        {"ok": True, "firebases": _public_firebases(firebases), "per_fb": cache.get("per_fb") or {}}
     )
 
 
@@ -1302,7 +1350,10 @@ async def handle_admin_firebases_add(request: web.Request) -> web.Response:
     except Exception:
         return _json_error(400, "INVALID_JSON", "Invalid JSON payload.")
 
-    url = normalize_firebase_url(str((body or {}).get("url") or ""))
+    url, fb_auth = split_firebase_url_and_auth(
+        str((body or {}).get("url") or ""),
+        (body or {}).get("auth"),
+    )
     if not url:
         return _json_error(422, "VALIDATION_ERROR", "Valid HTTPS firebaseio.com or firebasedatabase.app URL required.")
 
@@ -1312,26 +1363,183 @@ async def handle_admin_firebases_add(request: web.Request) -> web.Response:
 
     probe = {"ok": True, "online": 0, "offline": 0}
     if not bool((body or {}).get("skip_probe", False)):
-        probe = await probe_firebase_panel(url)
+        probe = await probe_firebase_panel(url, auth=fb_auth)
         if not probe.get("ok"):
             return _json_error(422, "FIREBASE_UNREACHABLE", str(probe.get("error") or "Firebase unreachable."))
 
     new_tag = f"FB{len(firebases) + 1}"
-    firebases.append({"url": url, "tag": new_tag})
+    entry: Dict[str, Any] = {"url": url, "tag": new_tag}
+    if fb_auth:
+        entry["auth"] = fb_auth
+    firebases.append(entry)
     db.set_bot_state("global_firebases", firebases, mirror_filename="global_firebases.json")
     cache = await refresh_firebase_metadata(firebases)
     db.set_bot_state("global_device_cache", cache, mirror_filename="global_devices_cache.json")
     db.sync_telemetry_for_enrolled(cache.get("devices") or {})
 
+    panel_keys = [
+        k for k, v in (cache.get("devices") or {}).items()
+        if isinstance(v, dict) and v.get("fb_tag") == new_tag
+    ]
+    enrolled: List[Dict[str, Any]] = []
+    if bool((body or {}).get("auto_approve", False)) and panel_keys:
+        enrolled = _enroll_cached_firebase_devices(
+            db,
+            actor_user_id=ctx["user"]["user_id"],
+            selected_keys=panel_keys,
+            scope="shared_pool",
+            note=f"Auto-enrolled during Firebase scan ({new_tag})",
+        )
+
+    scanned_devices = [
+        {
+            "device_key": k,
+            "device_id": v.get("real_cid", k),
+            "name": v.get("name", ""),
+            "phone": v.get("phone", ""),
+            "online": bool(v.get("online")),
+            "panel_tag": v.get("fb_tag", new_tag),
+            "battery": (v.get("raw") or {}).get("battery") or (v.get("raw") or {}).get("batteryLevel") or "—",
+            "network": (v.get("raw") or {}).get("network") or (v.get("raw") or {}).get("operator") or "—",
+            "android_version": (v.get("raw") or {}).get("androidVersion") or (v.get("raw") or {}).get("android") or "—",
+            "enrolled": bool(db.get_enrolled_device_raw(k)),
+        }
+        for k, v in (cache.get("devices") or {}).items()
+        if isinstance(v, dict) and v.get("fb_tag") == new_tag
+    ]
+
     db.log_audit(
         actor_user_id=ctx["user"]["user_id"],
         action="admin_firebase_added",
         target=new_tag,
+        details={"scanned": len(scanned_devices), "enrolled": len(enrolled)},
         source="miniapp",
     )
     return web.json_response(
-        {"ok": True, "tag": new_tag, "probe": probe, "firebases": firebases},
+        {
+            "ok": True,
+            "tag": new_tag,
+            "probe": probe,
+            "firebases": _public_firebases(firebases),
+            "scanned_count": len(scanned_devices),
+            "enrolled_count": len(enrolled),
+            "devices": scanned_devices,
+        },
         status=201,
+    )
+
+
+async def handle_admin_firebases_scan(request: web.Request) -> web.Response:
+    """Add (if new) and immediately scan all devices on a Firebase panel."""
+    ctx = _require_admin(request)
+    db: KohliDatabase = request.app[DB_KEY]
+    try:
+        body = await request.json()
+    except Exception:
+        return _json_error(400, "INVALID_JSON", "Invalid JSON payload.")
+
+    firebases = list(db.get_bot_state("global_firebases", []) or [])
+    idx_raw = (body or {}).get("idx")
+    if idx_raw is not None and str(idx_raw).strip() != "":
+        try:
+            idx = int(idx_raw)
+        except (TypeError, ValueError):
+            return _json_error(422, "VALIDATION_ERROR", "Invalid Firebase index.")
+        if idx < 0 or idx >= len(firebases):
+            return _json_error(404, "NOT_FOUND", "Firebase index out of range.")
+        target_entry = firebases[idx]
+        url = str(target_entry.get("url") or "").strip().rstrip("/")
+        fb_auth = (body or {}).get("auth") or target_entry.get("auth")
+        target_tag = str(target_entry.get("tag") or f"FB{idx + 1}")
+    else:
+        url, fb_auth = split_firebase_url_and_auth(
+            str((body or {}).get("url") or ""),
+            (body or {}).get("auth"),
+        )
+        if not url:
+            return _json_error(422, "VALIDATION_ERROR", "Valid HTTPS firebaseio.com or firebasedatabase.app URL required.")
+        probe = await probe_firebase_panel(url, auth=fb_auth)
+        if not probe.get("ok"):
+            return _json_error(422, "FIREBASE_UNREACHABLE", str(probe.get("error") or "Firebase unreachable."))
+
+        existing = next(
+            (f for f in firebases if isinstance(f, dict) and str(f.get("url", "")).rstrip("/") == url),
+            None,
+        )
+        if existing:
+            if fb_auth:
+                existing["auth"] = fb_auth
+            target_tag = str(existing.get("tag") or "FB1")
+        else:
+            target_tag = f"FB{len(firebases) + 1}"
+            if bool((body or {}).get("save", True)):
+                new_entry: Dict[str, Any] = {"url": url, "tag": target_tag}
+                if fb_auth:
+                    new_entry["auth"] = fb_auth
+                firebases.append(new_entry)
+
+    if bool((body or {}).get("save", True)):
+        db.set_bot_state("global_firebases", firebases, mirror_filename="global_firebases.json")
+
+    scan_list = firebases if any(str(f.get("url", "")).rstrip("/") == url for f in firebases if isinstance(f, dict)) else (
+        firebases + [{"url": url, "tag": target_tag, **({"auth": fb_auth} if fb_auth else {})}]
+    )
+    cache = await refresh_firebase_metadata(scan_list)
+    db.set_bot_state("global_device_cache", cache, mirror_filename="global_devices_cache.json")
+    db.sync_telemetry_for_enrolled(cache.get("devices") or {})
+
+    panel_keys = [
+        k for k, v in (cache.get("devices") or {}).items()
+        if isinstance(v, dict) and v.get("fb_tag") == target_tag
+    ]
+    enrolled: List[Dict[str, Any]] = []
+    if bool((body or {}).get("auto_approve", True)) and panel_keys:
+        enrolled = _enroll_cached_firebase_devices(
+            db,
+            actor_user_id=ctx["user"]["user_id"],
+            selected_keys=panel_keys,
+            scope="shared_pool",
+            note=f"Scanned & enrolled from {target_tag}",
+        )
+
+    scanned_devices = [
+        {
+            "device_key": k,
+            "device_id": v.get("real_cid", k),
+            "name": v.get("name", ""),
+            "phone": v.get("phone", ""),
+            "online": bool(v.get("online")),
+            "panel_tag": v.get("fb_tag", target_tag),
+            "battery": (v.get("raw") or {}).get("battery") or (v.get("raw") or {}).get("batteryLevel") or "—",
+            "network": (v.get("raw") or {}).get("network") or (v.get("raw") or {}).get("operator") or "—",
+            "android_version": (v.get("raw") or {}).get("androidVersion") or (v.get("raw") or {}).get("android") or "—",
+            "enrolled": bool(db.get_enrolled_device_raw(k)),
+        }
+        for k, v in (cache.get("devices") or {}).items()
+        if isinstance(v, dict) and v.get("fb_tag") == target_tag
+    ]
+    online_cnt = sum(1 for d in scanned_devices if d["online"])
+    offline_cnt = len(scanned_devices) - online_cnt
+
+    db.log_audit(
+        actor_user_id=ctx["user"]["user_id"],
+        action="admin_firebase_scanned",
+        target=target_tag,
+        details={"total": len(scanned_devices), "online": online_cnt, "enrolled": len(enrolled)},
+        source="miniapp",
+    )
+    return web.json_response(
+        {
+            "ok": True,
+            "tag": target_tag,
+            "url": url,
+            "total": len(scanned_devices),
+            "online": online_cnt,
+            "offline": offline_cnt,
+            "enrolled_count": len(enrolled),
+            "devices": scanned_devices,
+            "firebases": _public_firebases(firebases),
+        }
     )
 
 
@@ -1348,7 +1556,14 @@ async def handle_admin_firebases_delete(request: web.Request) -> web.Response:
         return _json_error(404, "NOT_FOUND", "Firebase index out of range.")
 
     removed = firebases.pop(idx)
-    retagged = [{"url": item["url"], "tag": f"FB{i + 1}"} for i, item in enumerate(firebases)]
+    retagged = [
+        {
+            "url": item["url"],
+            "tag": f"FB{i + 1}",
+            **({"auth": item["auth"]} if item.get("auth") else {}),
+        }
+        for i, item in enumerate(firebases)
+    ]
     db.set_bot_state("global_firebases", retagged, mirror_filename="global_firebases.json")
     db.log_audit(
         actor_user_id=ctx["user"]["user_id"],
@@ -1356,7 +1571,7 @@ async def handle_admin_firebases_delete(request: web.Request) -> web.Response:
         target=str(removed.get("tag") or idx),
         source="miniapp",
     )
-    return web.json_response({"ok": True, "firebases": retagged})
+    return web.json_response({"ok": True, "firebases": _public_firebases(retagged)})
 
 
 async def handle_admin_audit_logs(request: web.Request) -> web.Response:
@@ -1651,6 +1866,7 @@ def create_app(
     app.router.add_delete("/api/admin/channels/{channel_id}", handle_admin_channel_delete)
     app.router.add_get("/api/admin/firebases", handle_admin_firebases_list)
     app.router.add_post("/api/admin/firebases", handle_admin_firebases_add)
+    app.router.add_post("/api/admin/firebases/scan", handle_admin_firebases_scan)
     app.router.add_post("/api/admin/firebases/sync", handle_admin_firebases_sync)
     app.router.add_delete("/api/admin/firebases/{idx}", handle_admin_firebases_delete)
     app.router.add_get("/api/admin/audit-logs", handle_admin_audit_logs)

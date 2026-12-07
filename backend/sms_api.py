@@ -110,10 +110,31 @@ async def handle_sms_numbers(request: web.Request) -> web.Response:
 
 
 async def handle_sms_device(request: web.Request) -> web.Response:
-    _require_auth(request)
+    ctx = _require_auth(request)
     db = request.app[DB_KEY]
     dev_id = request.match_info["dev_id"]
-    fb_url, inline_auth = _split_url_and_auth(request.query.get("fb_url", ""), request.query.get("auth"))
+    raw_fb_url = request.query.get("fb_url", "")
+    fb_url, inline_auth = _split_url_and_auth(raw_fb_url, request.query.get("auth"))
+
+    if not fb_url:
+        device_key = request.query.get("device_key", "").strip()
+        if device_key:
+            dev = db.get_consented_device(
+                device_key,
+                viewer_user_id=ctx["user"]["user_id"],
+                is_admin=ctx["user"]["is_admin"],
+            )
+            if dev:
+                cache_dev = ((db.get_bot_state("global_device_cache", {}) or {}).get("devices") or {}).get(dev["device_key"])
+                if isinstance(cache_dev, dict) and cache_dev.get("fb_url"):
+                    fb_url = _normalize_fb_url(cache_dev["fb_url"])
+                if not fb_url and dev.get("panel_tag"):
+                    tag = str(dev["panel_tag"]).strip().upper()
+                    for idx, fb in enumerate(db.get_bot_state("global_firebases", []) or [], start=1):
+                        if isinstance(fb, dict) and str(fb.get("tag") or f"FB{idx}").strip().upper() == tag:
+                            fb_url = _normalize_fb_url(fb.get("url"))
+                            break
+
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
     raw_limit = request.query.get("limit")

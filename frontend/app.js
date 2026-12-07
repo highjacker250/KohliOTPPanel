@@ -1241,14 +1241,31 @@
               return `
                 <div class="list-item">
                   <div>
-                    <strong>${escapeHtml(f.tag)}</strong>
+                    <strong>${escapeHtml(f.tag)} ${f.has_auth ? '<span class="pill pill-cyan">AUTH</span>' : ""}</strong>
                     <div class="small muted">Online ${counts.online || 0} / Offline ${counts.offline || 0}</div>
                   </div>
-                  <button class="btn btn-danger btn-sm del-fb-btn" data-idx="${idx}" type="button">Remove</button>
+                  <div class="btn-row">
+                    <button class="btn btn-primary btn-sm scan-fb-btn" data-idx="${idx}" type="button">Scan</button>
+                    <button class="btn btn-danger btn-sm del-fb-btn" data-idx="${idx}" type="button">Remove</button>
+                  </div>
                 </div>
               `;
             }).join("")
           : `<div class="muted small">No Firebase URLs connected.</div>`;
+        $("adm-firebases-list").querySelectorAll(".scan-fb-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              const autoApprove = $("adm-fb-auto-approve") ? $("adm-fb-auto-approve").checked : true;
+              const res = await api("/api/admin/firebases/scan", {
+                method: "POST",
+                body: JSON.stringify({ idx: Number(btn.dataset.idx), auto_approve: autoApprove }),
+              });
+              renderFirebaseScanResult(res);
+              showToast(`Scanned ${res.total} device(s) from ${res.tag}`);
+              loadAdminTab("devices");
+            } catch (err) { showToast(err.message); }
+          };
+        });
         $("adm-firebases-list").querySelectorAll(".del-fb-btn").forEach((btn) => {
           btn.onclick = async () => {
             try {
@@ -1402,6 +1419,56 @@
     }
   }
 
+  function renderFirebaseScanResult(res) {
+    const wrap = $("adm-fb-scan-result");
+    const listEl = $("adm-fb-scan-list");
+    const titleEl = $("adm-fb-scan-title");
+    const summaryEl = $("adm-fb-scan-summary");
+    if (!wrap || !listEl) return;
+    wrap.classList.remove("hidden");
+    const devs = res.devices || [];
+    if (titleEl) titleEl.textContent = `Scanned Devices — ${res.tag || "Firebase"}`;
+    if (summaryEl) {
+      summaryEl.textContent = `Total ${res.total ?? devs.length} | Online ${res.online ?? 0} | Offline ${res.offline ?? 0} | Enrolled ${res.enrolled_count ?? 0}`;
+    }
+    listEl.innerHTML = devs.length
+      ? devs.map((d) => `
+          <div class="list-item">
+            <div>
+              <strong>${escapeHtml(d.name || d.device_id)}</strong>
+              <div class="small muted mono">${escapeHtml(d.device_id)} • ${d.online ? "ONLINE" : "OFFLINE"} • ${escapeHtml(d.phone || "No SIM")} • BAT ${escapeHtml(d.battery || "—")}</div>
+            </div>
+            <div class="btn-row">
+              ${d.enrolled
+                ? `<button class="btn btn-primary btn-sm scan-open-dev-btn" data-key="${escapeHtml(d.device_key)}" type="button">Info &amp; SMS</button>`
+                : `<button class="btn btn-ghost btn-sm scan-approve-dev-btn" data-key="${escapeHtml(d.device_key)}" type="button">Enroll</button>`}
+            </div>
+          </div>
+        `).join("")
+      : `<div class="muted small">No devices found in this Firebase database.</div>`;
+    listEl.querySelectorAll(".scan-open-dev-btn").forEach((btn) => {
+      btn.onclick = () => {
+        state.selectedDeviceKey = btn.dataset.key;
+        state.detailTab = "specs";
+        navigate("device-detail");
+      };
+    });
+    listEl.querySelectorAll(".scan-approve-dev-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/admin/devices/approve-firebase", {
+            method: "POST",
+            body: JSON.stringify({ consent_confirmed: true, device_keys: [btn.dataset.key] }),
+          });
+          showToast("Device enrolled");
+          state.selectedDeviceKey = btn.dataset.key;
+          state.detailTab = "specs";
+          navigate("device-detail");
+        } catch (err) { showToast(err.message); }
+      };
+    });
+  }
+
   function renderDeviceSmsList() {
     const listEl = $("device-sms-list");
     const countEl = $("device-sms-count");
@@ -1434,7 +1501,7 @@
         }
       } catch (_) {}
     }
-    if (!fbUrl) {
+    if (!fbUrl && !d.device_key) {
       listEl.innerHTML = `<div class="muted small">Enter the Firebase RTDB URL above and click Load to view messages for ${escapeHtml(d.device_id)}.</div>`;
       if ($("device-sms-count")) $("device-sms-count").textContent = "No Firebase URL";
       return;
@@ -1446,7 +1513,10 @@
     listEl.innerHTML = `<div class="muted small">Loading all messages for ${escapeHtml(d.device_id)}...</div>`;
     try {
       const devId = encodeURIComponent(d.device_id);
-      const res = await api(`/api/sms/device/${devId}?fb_url=${encodeURIComponent(fbUrl)}`);
+      const q = fbUrl
+        ? `fb_url=${encodeURIComponent(fbUrl)}`
+        : `device_key=${encodeURIComponent(d.device_key)}`;
+      const res = await api(`/api/sms/device/${devId}?${q}`);
       const msgs = (res.messages || []).filter(
         (m) => !m.device_id || String(m.device_id) === String(d.device_id)
       );
@@ -1812,6 +1882,15 @@
       navigate("admin");
       switchAdminTab("devices");
     };
+    if ($("btn-devices-scan-fb")) {
+      $("btn-devices-scan-fb").onclick = () => {
+        navigate("admin");
+        switchAdminTab("devices");
+      };
+    }
+    if ($("btn-adm-open-devices")) {
+      $("btn-adm-open-devices").onclick = () => navigate("devices");
+    }
     $("btn-detail-back").onclick = () => navigate("devices", false);
     $("btn-detail-refresh").onclick = () => {
       if (state.detailTab === "sms") {
@@ -1981,12 +2060,19 @@
     $("adm-firebase-form").onsubmit = async (e) => {
       e.preventDefault();
       try {
-        await api("/api/admin/firebases", {
+        const res = await api("/api/admin/firebases/scan", {
           method: "POST",
-          body: JSON.stringify({ url: $("adm-fb-url").value.trim() }),
+          body: JSON.stringify({
+            url: $("adm-fb-url").value.trim(),
+            auth: ($("adm-fb-auth") ? $("adm-fb-auth").value.trim() : "") || undefined,
+            save: true,
+            auto_approve: $("adm-fb-auto-approve") ? $("adm-fb-auto-approve").checked : true,
+          }),
         });
         $("adm-fb-url").value = "";
-        showToast("Firebase panel added and synced");
+        if ($("adm-fb-auth")) $("adm-fb-auth").value = "";
+        renderFirebaseScanResult(res);
+        showToast(`Added ${res.tag}: scanned ${res.total} device(s), enrolled ${res.enrolled_count}`);
         loadAdminTab("devices");
       } catch (err) { showToast(err.message); }
     };
