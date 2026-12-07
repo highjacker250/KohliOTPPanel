@@ -212,7 +212,7 @@ async def run_combined_service(
                 bot_task.cancel()
                 await asyncio.gather(bot_task, return_exceptions=True)
 
-        # 🆕 SMS watcher cancel (fixed indentation)
+        # 🆕 SMS watcher cancel
         if sms_task and not sms_task.done():
             sms_task.cancel()
             await asyncio.gather(sms_task, return_exceptions=True)
