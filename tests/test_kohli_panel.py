@@ -251,6 +251,10 @@ class TestProductionReadiness(unittest.TestCase):
         self.assertIn("dash-poll-interval", index_html)
         self.assertIn("adm-referral-hours", index_html)
         self.assertIn("gift-unlimited", index_html)
+        self.assertIn("dash-avg-battery", index_html)
+        self.assertIn("btn-paste-key", index_html)
+        self.assertIn("detail-tab-btns", index_html)
+        self.assertIn("dash-devices-preview", index_html)
         self.assertIn("id=\"fx-stage\"", index_html)
         self.assertIn("id=\"theme-gallery\"", index_html)
         for theme_name in ("obsidian-violet", "anime-sakura", "cyber-emerald", "crimson-mecha", "solar-gold", "arctic-cyan"):
@@ -1108,6 +1112,10 @@ class TestUpgradedFeaturesAPI(AioHTTPTestCase):
         dash_after_ref = await (await self.client.get("/api/dashboard", headers=user_hdr)).json()
         self.assertEqual(dash_after_ref["referral_hours"], 12.5)
         self.assertIn("sync_ms", dash_after_ref["stats"])
+        self.assertIn("avg_battery", dash_after_ref["stats"])
+        self.assertIn("events_count", dash_after_ref["stats"])
+        self.assertIsInstance(dash_after_ref.get("devices_preview"), list)
+        self.assertGreater(dash_after_ref["stats"]["avg_battery"], 0)
 
         unlim = await self.client.post("/api/admin/gift", headers=adm_hdr, json={"target": "2002", "unlimited": True})
         self.assertEqual(unlim.status, 200)

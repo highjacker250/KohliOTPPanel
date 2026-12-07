@@ -383,6 +383,14 @@ async def handle_dashboard(request: web.Request) -> web.Response:
     )
     consented_online = sum(1 for d in consented if d["online"])
     consented_offline = len(consented) - consented_online
+    bat_vals: List[int] = []
+    for dev in consented:
+        digits = "".join(ch for ch in str(dev.get("battery") or "") if ch.isdigit())
+        if digits:
+            val = int(digits)
+            if 0 <= val <= 100:
+                bat_vals.append(val)
+    avg_battery = int(round(sum(bat_vals) / len(bat_vals))) if bat_vals else 0
 
     cache = db.get_bot_state("global_device_cache", {}) or {}
     firebases = db.get_bot_state("global_firebases", []) or []
@@ -398,10 +406,13 @@ async def handle_dashboard(request: web.Request) -> web.Response:
             "ok": True,
             "user": user,
             "referral_hours": _get_referral_hours(db, settings),
+            "devices_preview": consented[:12],
             "stats": {
                 "consented_total": len(consented),
                 "consented_online": consented_online,
                 "consented_offline": consented_offline,
+                "avg_battery": avg_battery,
+                "events_count": len(recent_activity),
                 "pool_online": int(cache.get("raw_online_count") or cache.get("online_count") or 0),
                 "pool_offline": int(cache.get("offline_count") or 0),
                 "panels_count": len(firebases),

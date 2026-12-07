@@ -23,6 +23,7 @@
     server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
     battery: '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/>',
     signal: '<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/>',
+    zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
     lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   };
 
@@ -60,6 +61,9 @@
     currentAdminTab: "overview",
     historyStack: [],
     selectedDeviceKey: "",
+    detailTab: "specs",
+    remainingSeconds: null,
+    countdownTimer: null,
     lastDevices: [],
     settings: {
       notifications_enabled: true,
@@ -541,17 +545,125 @@
     }
   }
 
+  function formatCountdown(secs) {
+    if (secs === null || secs === undefined) return "UNLIMITED";
+    const s = Math.max(0, Math.floor(Number(secs) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(h)}:${pad(m)}:${pad(rem)}`;
+  }
+
+  function startAccessCountdown(remainingSeconds, remainingLabel) {
+    if (state.countdownTimer) {
+      clearInterval(state.countdownTimer);
+      state.countdownTimer = null;
+    }
+    const pill = $("dash-countdown-pill");
+    if (!pill) return;
+    if (remainingSeconds === null || remainingSeconds === undefined) {
+      state.remainingSeconds = null;
+      pill.textContent = String(remainingLabel || "UNLIMITED").toUpperCase();
+      return;
+    }
+    state.remainingSeconds = Math.max(0, Math.floor(Number(remainingSeconds) || 0));
+    pill.textContent = formatCountdown(state.remainingSeconds);
+    state.countdownTimer = setInterval(() => {
+      if (state.remainingSeconds === null) return;
+      if (state.remainingSeconds > 0) state.remainingSeconds -= 1;
+      const el = $("dash-countdown-pill");
+      if (el) el.textContent = formatCountdown(state.remainingSeconds);
+    }, 1000);
+  }
+
+  function switchDetailTab(tabName) {
+    state.detailTab = tabName || "specs";
+    document.querySelectorAll("#detail-tab-btns .detail-tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.detailtab === state.detailTab);
+    });
+    if ($("device-detail-card")) $("device-detail-card").classList.toggle("hidden", state.detailTab !== "specs");
+    if ($("device-heartbeat-card")) $("device-heartbeat-card").classList.toggle("hidden", state.detailTab !== "heartbeat");
+    if ($("device-events-card")) $("device-events-card").classList.toggle("hidden", state.detailTab !== "audit");
+  }
+
+  function renderDeviceCardsHtml(devices) {
+    const compactCls = state.settings.compact_cards ? " compact" : "";
+    return devices
+      .map(
+        (d) => `
+        <div class="surface device-card${compactCls}" data-key="${escapeHtml(d.device_key)}">
+          <div class="device-top">
+            <div>
+              <strong>${escapeHtml(d.name)}</strong>
+              <div class="muted small mono">${escapeHtml(d.device_uid)} • ${escapeHtml(d.panel_tag || "LOCAL")}</div>
+            </div>
+            <span class="status-dot">
+              <span class="dot ${d.online ? "on pulse" : "off"}"></span>
+              ${d.online ? "ONLINE" : "OFFLINE"}
+            </span>
+          </div>
+          <div class="device-specs-grid">
+            <div class="micro-box">
+              <span class="micro-label">BATTERY</span>
+              <span class="micro-val text-amber">${escapeHtml(d.battery || "N/A")}</span>
+            </div>
+            <div class="micro-box">
+              <span class="micro-label">STATUS</span>
+              <span class="micro-val ${d.online ? "text-green" : "text-red"}">${d.online ? "ACTIVE" : "OFFLINE"}</span>
+            </div>
+            <div class="micro-box">
+              <span class="micro-label">ANDROID</span>
+              <span class="micro-val text-violet">${escapeHtml(d.android_version || "N/A")}</span>
+            </div>
+            <div class="micro-box">
+              <span class="micro-label">${d.phone ? "SIM / PHONE" : "NETWORK"}</span>
+              <span class="micro-val text-cyan mono">${escapeHtml(d.phone || d.network || "N/A")}</span>
+            </div>
+          </div>
+          <div class="device-foot-link">
+            <span>View Specs &amp; Audit</span>
+            <span>&rarr;</span>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  function attachDeviceCardHandlers(container) {
+    if (!container) return;
+    container.querySelectorAll(".device-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.selectedDeviceKey = card.dataset.key;
+        state.detailTab = "specs";
+        navigate("device-detail");
+      });
+    });
+  }
+
   async function loadDashboard() {
     try {
       const data = await api("/api/dashboard");
       state.user = data.user;
       updateRoleVisibility();
       $("dash-role-pill").textContent = data.user.is_admin ? "ADMIN" : "MEMBER";
-      $("dash-countdown-pill").textContent = String(data.user.remaining_label || "ACTIVE").toUpperCase();
+      startAccessCountdown(data.user.remaining_seconds, data.user.remaining_label);
       $("dash-greeting").textContent = `Welcome, ${data.user.first_name || "User"}`;
       $("dash-access-line").textContent = `Access: ${data.user.remaining_label} | Referrals: ${data.user.referral_count}`;
-      $("dash-consented-total").textContent = data.stats.consented_total;
-      $("dash-consented-online").textContent = data.stats.consented_online;
+      const totalConsented = Number(data.stats.consented_total || 0);
+      const onlineConsented = Number(data.stats.consented_online || 0);
+      $("dash-consented-total").textContent = totalConsented;
+      $("dash-consented-online").textContent = onlineConsented;
+      if ($("dash-consented-offline")) {
+        $("dash-consented-offline").textContent = Math.max(0, totalConsented - onlineConsented);
+      }
+      if ($("dash-avg-battery")) {
+        $("dash-avg-battery").textContent = `${data.stats.avg_battery ?? 0}%`;
+      }
+      if ($("dash-events-count")) {
+        $("dash-events-count").textContent = data.stats.events_count ?? 0;
+      }
       $("dash-pool-online").textContent = data.stats.pool_online;
       $("dash-pool-offline").textContent = data.stats.pool_offline;
       $("dash-panels-count").textContent = data.stats.panels_count;
@@ -559,6 +671,16 @@
       if ($("dash-ref-rate")) $("dash-ref-rate").textContent = `${data.referral_hours ?? 3}h`;
       $("dash-updated-at").textContent = data.stats.cache_updated_at || "Never";
       updateUnreadBadge(data.unread_notifications || 0);
+      const previewEl = $("dash-devices-preview");
+      if (previewEl) {
+        const preview = data.devices_preview || [];
+        if (preview.length) {
+          previewEl.innerHTML = renderDeviceCardsHtml(preview);
+          attachDeviceCardHandlers(previewEl);
+        } else {
+          previewEl.innerHTML = `<div class="muted small">No consent-enrolled devices yet. Use Manage all to enroll or approve devices.</div>`;
+        }
+      }
       renderActivityList($("dash-activity-list"), data.recent_activity || []);
     } catch (err) {
       showToast(err.message);
@@ -671,36 +793,8 @@
         return;
       }
 
-      const compactCls = state.settings.compact_cards ? " compact" : "";
-      listEl.innerHTML = devices
-        .map(
-          (d) => `
-          <div class="surface device-card${compactCls}" data-key="${escapeHtml(d.device_key)}">
-            <div class="device-top">
-              <strong>${escapeHtml(d.name)}</strong>
-              <span class="status-dot">
-                <span class="dot ${d.online ? "on" : "off"}"></span>
-                ${d.online ? "ONLINE" : "OFFLINE"}
-              </span>
-            </div>
-            <div class="device-meta">
-              <span class="meta-item mono">${escapeHtml(d.device_uid)}</span>
-              ${d.phone ? `<span class="meta-item mono">${escapeHtml(d.phone)}</span>` : ""}
-              <span class="meta-item">${svgIcon("server", 13)} ${escapeHtml(d.panel_tag || "LOCAL")}</span>
-              <span class="meta-item">${svgIcon("battery", 13)} ${escapeHtml(d.battery)}</span>
-              <span class="meta-item">${svgIcon("signal", 13)} ${escapeHtml(d.network)}</span>
-            </div>
-          </div>
-        `
-        )
-        .join("");
-
-      listEl.querySelectorAll(".device-card").forEach((card) => {
-        card.addEventListener("click", () => {
-          state.selectedDeviceKey = card.dataset.key;
-          navigate("device-detail");
-        });
-      });
+      listEl.innerHTML = renderDeviceCardsHtml(devices);
+      attachDeviceCardHandlers(listEl);
     } catch (err) {
       showToast(err.message);
     }
@@ -851,6 +945,7 @@
             </div>
           `).join("")
         : `<div class="muted small">No consent events recorded.</div>`;
+      switchDetailTab(state.detailTab || "specs");
     } catch (err) {
       showToast(err.message);
       navigate("devices", false);
@@ -1382,6 +1477,47 @@
         setAuthStatus(`Health check failed: ${err.message}`, false);
       }
     };
+
+    if ($("btn-paste-key")) {
+      $("btn-paste-key").onclick = async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text) {
+            $("bot-key-input").value = text.trim();
+            showToast("Key pasted");
+          } else {
+            showToast("Clipboard is empty");
+          }
+        } catch (_) {
+          $("bot-key-input").focus();
+          showToast("Paste key manually");
+        }
+      };
+    }
+
+    if ($("btn-dash-search-go")) {
+      const triggerDashSearch = () => {
+        const q = $("dash-search") ? $("dash-search").value.trim() : "";
+        state.deviceFilter.search = q;
+        if ($("device-search")) $("device-search").value = q;
+        navigate("devices");
+      };
+      $("btn-dash-search-go").onclick = triggerDashSearch;
+      if ($("dash-search")) {
+        $("dash-search").addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            triggerDashSearch();
+          }
+        });
+      }
+    }
+
+    document.querySelectorAll("#detail-tab-btns .detail-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchDetailTab(btn.dataset.detailtab);
+      });
+    });
 
     $("btn-dash-refresh").onclick = refreshDevicesBackend;
     if ($("dash-poll-interval")) {

@@ -114,11 +114,15 @@
             <div id="auth-channels-box" class="channels-box hidden"></div>
 
             <form id="bot-key-form" class="form-stack text-left">
-              <label class="label" for="bot-key-input">One-Time Bot Key (from /loginkey in bot)</label>
-              <div class="copy-row">
-                <input id="bot-key-input" class="input mono" placeholder="KOT-XXXX-XXXX-XXXX" autocomplete="off" />
-                <button id="btn-bot-key-login" class="btn btn-primary btn-sm" type="submit">Verify Key</button>
+              <div class="key-meta-row">
+                <label class="label" for="bot-key-input">Access Key (from /loginkey)</label>
+                <span class="pill pill-green small">Server Verified</span>
               </div>
+              <div class="key-input-group">
+                <input id="bot-key-input" class="input mono" placeholder="KOT-XXXX-XXXX-XXXX" autocomplete="off" />
+                <button id="btn-paste-key" class="btn-paste-inline" type="button">PASTE</button>
+              </div>
+              <button id="btn-bot-key-login" class="btn btn-primary" type="submit">UNLOCK &amp; LAUNCH PANEL</button>
             </form>
 
             <div class="btn-stack" id="login-telegram-actions">
@@ -126,9 +130,10 @@
               <button id="btn-auth-health" class="btn btn-ghost btn-sm" type="button">Check Backend Health</button>
             </div>
 
-            <div class="login-footer-row">
-              <span>HMAC-SHA256 Session</span>
-              <span>Consent-Only Telemetry</span>
+            <div class="login-trust-grid">
+              <span>Encrypted</span>
+              <span>Realtime</span>
+              <span>High Speed</span>
             </div>
           </div>
         </div>
@@ -148,11 +153,12 @@
             </div>
             <button id="btn-dash-refresh" class="btn btn-primary btn-sm" type="button">Refresh</button>
           </div>
-          <div class="hero-meta">
-            <span>Panels: <strong id="dash-panels-count">0</strong></span>
-            <span>Sync Latency: <strong class="mono" id="dash-sync-ms">0ms</strong></span>
-            <span>Referral Reward: <strong id="dash-ref-rate">3h</strong></span>
-            <span>Last sync: <strong id="dash-updated-at">—</strong></span>
+          <div class="telemetry-strip">
+            <span class="pill pill-cyan">Updated <strong id="dash-updated-at">—</strong></span>
+            <span class="pill pill-amber mono" id="dash-countdown-pill">SYNCED</span>
+            <span class="pill pill-purple mono" id="dash-sync-ms">0ms</span>
+            <span class="pill pill-green">Panels <strong id="dash-panels-count">0</strong></span>
+            <span class="pill">Reward <strong id="dash-ref-rate">3h</strong></span>
           </div>
           <div class="live-monitor-bar">
             <span class="status-pill-dot">
@@ -172,23 +178,50 @@
           </div>
         </div>
 
-        <div class="stats-grid">
-          <div class="surface stat-card">
-            <div class="stat-head"><span class="stat-label">Consented Devices</span><span class="stat-icon" data-svg="smartphone"></span></div>
-            <span class="stat-val" id="dash-consented-total">0</span>
+        <div class="surface card compact">
+          <div class="copy-row">
+            <input id="dash-search" class="input" placeholder="Quick search device model, android, UID, or carrier..." />
+            <button id="btn-dash-search-go" class="btn btn-ghost btn-sm" type="button">Filter</button>
           </div>
-          <div class="surface stat-card">
+        </div>
+
+        <div class="stats-grid">
+          <div class="surface stat-card stat-purple">
+            <div class="stat-head"><span class="stat-label">Consented Total</span><span class="stat-icon text-violet" data-svg="smartphone"></span></div>
+            <span class="stat-val text-violet" id="dash-consented-total">0</span>
+          </div>
+          <div class="surface stat-card stat-green">
             <div class="stat-head"><span class="stat-label">Consented Online</span><span class="stat-icon text-green" data-svg="wifi"></span></div>
             <span class="stat-val text-green" id="dash-consented-online">0</span>
           </div>
-          <div class="surface stat-card">
+          <div class="surface stat-card stat-red">
+            <div class="stat-head"><span class="stat-label">Consented Offline</span><span class="stat-icon text-red" data-svg="wifiOff"></span></div>
+            <span class="stat-val text-red" id="dash-consented-offline">0</span>
+          </div>
+          <div class="surface stat-card stat-amber">
+            <div class="stat-head"><span class="stat-label">Avg Battery</span><span class="stat-icon text-amber" data-svg="zap"></span></div>
+            <span class="stat-val text-amber" id="dash-avg-battery">0%</span>
+          </div>
+          <div class="surface stat-card stat-purple">
             <div class="stat-head"><span class="stat-label">Firebase Pool Online</span><span class="stat-icon text-violet" data-svg="server"></span></div>
             <span class="stat-val text-violet" id="dash-pool-online">0</span>
           </div>
-          <div class="surface stat-card">
+          <div class="surface stat-card stat-red">
             <div class="stat-head"><span class="stat-label">Firebase Pool Offline</span><span class="stat-icon text-red" data-svg="wifiOff"></span></div>
             <span class="stat-val text-red" id="dash-pool-offline">0</span>
           </div>
+          <div class="surface stat-card stat-cyan stat-wide">
+            <div class="stat-head"><span class="stat-label">Consent Telemetry Events</span><span class="stat-icon text-cyan" data-svg="activity"></span></div>
+            <span class="stat-val text-cyan" id="dash-events-count">0</span>
+          </div>
+        </div>
+
+        <div class="surface card">
+          <div class="card-head">
+            <h3>Live Consented Devices</h3>
+            <button class="link-btn" data-nav="devices" type="button">Manage all</button>
+          </div>
+          <div id="dash-devices-preview" class="device-grid"></div>
         </div>
 
         <div class="surface card">
@@ -370,8 +403,15 @@
           <button id="btn-detail-back" class="btn btn-ghost btn-sm" type="button">Back to Devices</button>
           <button id="btn-detail-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
         </div>
+        <div class="detail-tabs" id="detail-tab-btns">
+          <button class="detail-tab-btn active" data-detailtab="specs" type="button">Specs</button>
+          <button class="detail-tab-btn" data-detailtab="heartbeat" type="button">Heartbeat</button>
+          <button class="detail-tab-btn" data-detailtab="audit" type="button">Audit Trail</button>
+        </div>
+
         <div id="device-detail-card" class="surface card"></div>
-        <div class="surface card">
+
+        <div id="device-heartbeat-card" class="surface card hidden">
           <div class="card-head">
             <h3>Send Authenticated Heartbeat</h3>
           </div>
@@ -383,7 +423,8 @@
             <button class="btn btn-primary btn-sm" type="submit">Send Heartbeat Ping</button>
           </form>
         </div>
-        <div class="surface card">
+
+        <div id="device-events-card" class="surface card hidden">
           <div class="card-head">
             <h3>Consent Audit Trail</h3>
           </div>
