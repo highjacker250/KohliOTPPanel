@@ -89,6 +89,7 @@
     stats: "Statistics",
     devices: "Devices",
     "device-detail": "Device Details",
+    sms: "SMS Inbox",
     profile: "Profile",
     notifications: "Notifications",
     activity: "Activity History",
@@ -276,7 +277,6 @@
         return;
       }
 
-      // 3D Horizon Perspective + Orbital Node Mesh (obsidian-violet, arctic-cyan, solar-gold)
       const strokeRgb =
         theme === "arctic-cyan" ? "56, 189, 248" :
         theme === "solar-gold" ? "245, 158, 11" :
@@ -533,6 +533,7 @@
       case "stats": loadStats(); break;
       case "devices": loadDevices(); break;
       case "device-detail": loadDeviceDetail(); break;
+      case "sms": loadSmsScreen(); break;
       case "profile": loadProfile(); break;
       case "notifications": loadNotifications(); break;
       case "activity": loadActivity(); break;
@@ -1793,6 +1794,96 @@
       badge.textContent = "Offline";
     }
   }
+
+  // ===== SMS SCREEN (NEW) =====
+  async function loadSmsScreen() {
+    const fbInput = $("sms-fb-url");
+    const listEl = $("sms-msg-list");
+    if (!fbInput || !listEl) return;
+    if (!fbInput.value) {
+      try {
+        const res = await api("/api/admin/firebases");
+        if (res.firebases && res.firebases.length) {
+          fbInput.value = res.firebases[0].url || "";
+        }
+      } catch (_) {}
+    }
+  }
+
+  async function fetchSmsNumbers() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading numbers...</div>`;
+    try {
+      const res = await api("/api/sms/numbers", {
+        method: "POST",
+        body: JSON.stringify({ fb_url: fbUrl }),
+      });
+      renderSmsMessages(res.messages || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function fetchSmsAll() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading all messages...</div>`;
+    try {
+      const res = await api("/api/sms/fetch", {
+        method: "POST",
+        body: JSON.stringify({ fb_url: fbUrl }),
+      });
+      renderSmsMessages(res.messages || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function fetchSmsHistory() {
+    const fbUrl = ($("sms-fb-url") || {}).value || "";
+    if (!fbUrl) return showToast("Firebase URL daal bhai!");
+    const listEl = $("sms-msg-list");
+    listEl.innerHTML = `<div class="muted small">Loading history...</div>`;
+    try {
+      const res = await api("/api/sms/history", {
+        method: "POST",
+        body: JSON.stringify({ fb_url: fbUrl }),
+      });
+      renderSmsMessages(res.history || [], listEl);
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderSmsMessages(msgs, container) {
+    if (!msgs.length) {
+      container.innerHTML = `<div class="muted small">No messages found.</div>`;
+      return;
+    }
+    container.innerHTML = msgs.map((m) => {
+      const isIn = m.type === "incoming";
+      const numClass = m.number && m.number !== "Unknown" ? "text-green" : "text-red";
+      return `
+        <div class="surface sms-msg ${isIn ? "incoming" : "outgoing"}">
+          <div class="sms-head">
+            <span class="sms-sender">${isIn ? "📥 " : "📤 "}${escapeHtml(m.sender || "Unknown")}</span>
+            <span class="sms-number ${numClass}">${escapeHtml(m.number || "Unknown")}</span>
+          </div>
+          <div class="sms-body">${escapeHtml((m.body || "").slice(0, 300))}</div>
+          <div class="sms-meta">
+            <small>${escapeHtml(m.device_id || "")} • ${escapeHtml(m.dateTime || "")} ${m.carrier ? "• " + escapeHtml(m.carrier) : ""}</small>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  window.fetchSmsAll = fetchSmsAll;
+  window.fetchSmsNumbers = fetchSmsNumbers;
+  window.fetchSmsHistory = fetchSmsHistory;
 
   document.addEventListener("DOMContentLoaded", () => {
     let savedTheme = "obsidian-violet";
