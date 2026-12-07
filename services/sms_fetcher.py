@@ -1,6 +1,7 @@
 """SMS Fetcher — Firebase devices/messages fetch + normalize."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -10,6 +11,7 @@ import aiohttp
 from services.sms_extractor import clean_number, detect_carrier, extract_best_number
 
 log = logging.getLogger("SMSFetcher")
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _clean_base_url(fb_url: str) -> str:
@@ -33,11 +35,35 @@ def _parse_timestamp(msg: Dict[str, Any]) -> int:
     return 0
 
 
+def _ts_sort_key(msg: Dict[str, Any]) -> int:
+    """Normalize seconds and milliseconds timestamps to ms for consistent sorting."""
+    ts = int(msg.get("timestamp") or 0)
+    if 0 < ts < 10**11:
+        return ts * 1000
+    return ts
+
+
+def _format_datetime(msg: Dict[str, Any], ts: int) -> str:
+    """Return explicit dateTime string or format Unix timestamp in IST with seconds."""
+    for key in ("dateTime", "datetime", "formattedTime", "createdAt", "date"):
+        val = msg.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    if ts > 0:
+        ts_sec = ts / 1000.0 if ts > 10**11 else float(ts)
+        try:
+            return datetime.fromtimestamp(ts_sec, tz=_IST).strftime("%d %b %Y | %I:%M:%S %p")
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return ""
+
+
 def _normalize_message(dev_id: str, key: str, msg: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a raw Firebase message record into a unified dict."""
     msg_type = msg.get("type") or "incoming"
     sender = msg.get("sender") or msg.get("from") or "Unknown"
     body = msg.get("message") or msg.get("body") or ""
+    ts = _parse_timestamp(msg)
 
     if msg_type == "incoming":
         number = extract_best_number(msg)
@@ -53,8 +79,8 @@ def _normalize_message(dev_id: str, key: str, msg: Dict[str, Any]) -> Dict[str, 
         "body": body,
         "number": number,
         "carrier": carrier,
-        "timestamp": _parse_timestamp(msg),
-        "dateTime": msg.get("dateTime", ""),
+        "timestamp": ts,
+        "dateTime": _format_datetime(msg, ts),
         "raw_key": key,
         "is_pinned": bool(msg.get("isPinned") or msg.get("__pinned")),
     }
@@ -123,7 +149,7 @@ async def fetch_all_messages(fb_url: str, auth: Optional[str] = None) -> List[Di
                 continue
             results.append(_normalize_message(dev_id, key, msg))
 
-    results.sort(key=lambda x: x.get("timestamp") or 0, reverse=True)
+    results.sort(key=_ts_sort_key, reverse=True)
     return results
 
 
@@ -131,15 +157,19 @@ async def fetch_device_messages(
     fb_url: str,
     dev_id: str,
     auth: Optional[str] = None,
-    limit: int = 300,
+    limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
+    """Fetch all messages (or last `limit` if given) for a single device ID."""
     base = _clean_base_url(fb_url)
     if not base or not dev_id:
         return []
-    msgs_raw = await _fb_get(
-        f"{base}/messages/{dev_id}.json?orderBy=%22%24key%22&limitToLast={limit}",
-        auth,
-    )
+    suffix = f'?orderBy=%22%24key%22&limitToLast={int(limit)}' if limit and int(limit) > 0 else ""
+    async with aiohttp.ClientSession() as session:
+        msgs_raw = await _fb_get(f"{base}/messages/{dev_id}.json{suffix}", auth, timeout=25, session=session)
+        if not isinstance(msgs_raw, dict):
+            msgs_raw = await _fb_get(f"{base}/devices/{dev_id}/messages.json{suffix}", auth, timeout=25, session=session)
+        if not isinstance(msgs_raw, dict):
+            msgs_raw = await _fb_get(f"{base}/clients/{dev_id}/messages.json{suffix}", auth, timeout=25, session=session)
     if not isinstance(msgs_raw, dict):
         return []
     results = [
@@ -147,5 +177,5 @@ async def fetch_device_messages(
         for key, msg in msgs_raw.items()
         if isinstance(msg, dict)
     ]
-    results.sort(key=lambda x: x.get("timestamp") or 0, reverse=True)
+    results.sort(key=_ts_sort_key, reverse=True)
     return results

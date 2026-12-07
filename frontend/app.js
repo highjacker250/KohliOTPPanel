@@ -894,6 +894,13 @@
       const d = data.device;
       state.selectedDevice = d;
       state.selectedDeviceSms = [];
+      state.selectedDeviceSmsFilter = "all";
+      document.querySelectorAll("#device-sms-filter-chips .chip").forEach((c) => {
+        c.classList.toggle("active", c.dataset.devsms === "all");
+      });
+      if ($("device-sms-title")) {
+        $("device-sms-title").textContent = `${d.name || d.device_id} — Messages`;
+      }
       if ($("device-sms-fb-url")) {
         $("device-sms-fb-url").value = d.fb_url || ($("sms-fb-url") ? $("sms-fb-url").value : "") || "";
       }
@@ -1435,11 +1442,14 @@
       renderDeviceSmsList();
       return;
     }
-    listEl.innerHTML = `<div class="muted small">Loading messages for ${escapeHtml(d.device_id)}...</div>`;
+    listEl.innerHTML = `<div class="muted small">Loading all messages for ${escapeHtml(d.device_id)}...</div>`;
     try {
       const devId = encodeURIComponent(d.device_id);
       const res = await api(`/api/sms/device/${devId}?fb_url=${encodeURIComponent(fbUrl)}`);
-      state.selectedDeviceSms = res.messages || [];
+      const msgs = (res.messages || []).filter(
+        (m) => !m.device_id || String(m.device_id) === String(d.device_id)
+      );
+      state.selectedDeviceSms = msgs;
       renderDeviceSmsList();
     } catch (err) {
       listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
@@ -1497,20 +1507,44 @@
     }
   }
 
+  function formatSmsTime(m) {
+    if (m.dateTime && String(m.dateTime).trim()) return String(m.dateTime).trim();
+    const rawTs = Number(m.timestamp || 0);
+    if (rawTs > 0) {
+      const tsMs = rawTs < 1e11 ? rawTs * 1000 : rawTs;
+      try {
+        return new Date(tsMs).toLocaleString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+      } catch (_) {}
+    }
+    return "Unknown time";
+  }
+
   function renderSmsMessages(msgs, container) {
     if (!msgs.length) { container.innerHTML = `<div class="muted small">No messages found.</div>`; return; }
     container.innerHTML = msgs.map((m) => {
       const isIn = m.type === "incoming";
       const numClass = m.number && m.number !== "Unknown" ? "text-green" : "text-red";
       const dirIcon = svgIcon(isIn ? "inboxIn" : "inboxOut", 15);
+      const timeStr = formatSmsTime(m);
       return `
         <div class="surface sms-msg ${isIn ? "incoming" : "outgoing"}">
           <div class="sms-head">
             <span class="sms-sender"><span class="sms-dir-icon ${isIn ? "text-green" : "text-amber"}">${dirIcon}</span><span>${escapeHtml(m.sender || "Unknown")}</span></span>
             <span class="sms-number ${numClass}">${escapeHtml(m.number || "Unknown")}</span>
           </div>
-          <div class="sms-body">${escapeHtml((m.body || "").slice(0, 300))}</div>
-          <div class="sms-meta"><small>${escapeHtml(m.device_id || "")} • ${escapeHtml(m.dateTime || "")} ${m.carrier ? "• " + escapeHtml(m.carrier) : ""}</small></div>
+          <div class="sms-body">${escapeHtml(m.body || "")}</div>
+          <div class="sms-meta">
+            <small>${escapeHtml(timeStr)}</small>
+            ${m.device_id ? `<small>• ${escapeHtml(m.device_id)}</small>` : ""}
+            ${m.carrier && m.carrier !== "Unknown" ? `<small>• ${escapeHtml(m.carrier)}</small>` : ""}
+          </div>
         </div>
       `;
     }).join("");

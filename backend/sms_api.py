@@ -114,9 +114,18 @@ async def handle_sms_device(request: web.Request) -> web.Response:
     fb_url = _normalize_fb_url(request.query.get("fb_url", ""))
     if not fb_url:
         return _json_error(422, "VALIDATION_ERROR", "fb_url required")
+    raw_limit = request.query.get("limit")
+    limit = None
+    if raw_limit is not None and str(raw_limit).strip():
+        try:
+            parsed_limit = int(raw_limit)
+            if parsed_limit > 0:
+                limit = parsed_limit
+        except ValueError:
+            return _json_error(422, "VALIDATION_ERROR", "limit must be an integer")
     auth = _resolve_fb_auth(db, fb_url, request.query.get("auth"))
-    msgs = await fetch_device_messages(fb_url, dev_id, auth)
-    return web.json_response({"ok": True, "device_id": dev_id, "messages": msgs})
+    msgs = await fetch_device_messages(fb_url, dev_id, auth, limit=limit)
+    return web.json_response({"ok": True, "device_id": dev_id, "total": len(msgs), "messages": msgs})
 
 
 async def handle_devices_manage(request: web.Request) -> web.Response:
